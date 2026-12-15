@@ -14,7 +14,7 @@ Add `laravel-rust` and `laravel-rust-impersonate` to `Cargo.toml`:
 ```toml
 [dependencies]
 laravel-rust = "0.3"
-laravel-rust-impersonate = { git = "https://github.com/bowerbird-si/laravel-rust-impersonate" }
+laravel-rust-impersonate = "0.1"
 ```
 
 If you need impersonation logic without Laravel for Rust, depend directly on `laravel-rust-impersonate-core` from the same repository.

@@ -1,6 +1,6 @@
 tagline = "Rust port of lab404/laravel-impersonate: user impersonation with policy hooks, guard switching, and CSRF-safe routes."
 lead = "Impersonate users safely in Laravel for Rust with enforced policy hooks, session ID and CSRF rotation on take and leave, constant-time impersonator credential binding, remember-me cookie preservation, TakeImpersonation/LeaveImpersonation events, and ProtectFromImpersonation middleware. Verified against 54 PHP-generated fixtures."
-install = "cargo add --git https://github.com/bowerbird-si/laravel-rust-impersonate laravel-rust-impersonate"
+install = "cargo add laravel-rust-impersonate"
 
 [[feature]]
 title = "Policy hooks enforced everywhere"

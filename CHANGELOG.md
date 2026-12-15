@@ -1,11 +1,14 @@
 # Changelog
 
-All notable changes to this package. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow the package standards'
-versioning rules: while the version is `0.x`, a minor release may break, a patch never does.
+The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This package follows the Bowerbird
+versioning rules: while the version is `0.x`, a minor release may break, a patch release does not.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
 ### Added
 
-- The package scaffold.
+- Framework-free core crate `laravel-rust-impersonate-core` porting `lab404/laravel-impersonate` 1.7.8: `ImpersonateManager`, `Impersonatable` policy and lifecycle trait, multi-guard switching, atomic single-use `GrantStore` (`InMemoryGrantStore` default), post-`take` session-ID and constant-time credential binding, remember-me cookie preservation, safe redirect validation, and redacted `TakeImpersonation` / `LeaveImpersonation` events with `ImpersonationAuditEvent`.
+- Laravel for Rust 0.3 adapter crate `laravel-rust-impersonate`: `LaravelImpersonate`, `ImpersonateServiceProvider` (with optional `with_provider::<P>()` and custom `GrantStore`), `POST` + CSRF `Router::impersonate::<U, P>()` routes (`take_handler` / `leave_handler`), `ProtectFromImpersonation` middleware, encrypted remember-me cookie session storage via `APP_KEY`, server-side session driver enforcement (rejecting the stateless `cookie` driver), and helper predicates.
+- Deterministic PHP 8.5 conformance oracle generating 54 fixtures across 4 files, full 45-ability `parity.toml` matrix, threat model, user documentation, and 4 libFuzzer targets (`parse_redirect_target`, `parse_cookie_header`, `session_state_leave`, `parse_auth_id`).

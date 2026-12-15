@@ -1,7 +1,7 @@
 # laravel-rust-impersonate
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-rust-impersonate/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-rust-impersonate/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://github.com/bowerbird-si/laravel-rust-impersonate/blob/main/docs/index.md) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%2054%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![MSRV 1.99](https://img.shields.io/badge/MSRV-1.99-blue?style=flat&logo=rust)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-rust-impersonate/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-rust-impersonate/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![crates.io](https://img.shields.io/crates/v/laravel-rust-impersonate?style=flat&logo=rust&label=crates.io)](https://crates.io/crates/laravel-rust-impersonate) [![docs.rs](https://img.shields.io/docsrs/laravel-rust-impersonate?style=flat&logo=docsdotrs&label=docs.rs)](https://docs.rs/laravel-rust-impersonate) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%2054%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![MSRV 1.99](https://img.shields.io/badge/MSRV-1.99-blue?style=flat&logo=rust)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
 <!-- /kit:badges -->
 
 Rust port of [`lab404/laravel-impersonate`](https://github.com/404labfr/laravel-impersonate): user impersonation with policy hooks, guard switching, events, routes, and protection middleware.
@@ -13,7 +13,7 @@ It reproduces the behaviour of `lab404/laravel-impersonate` 1.7.8 on Laravel for
 ```toml
 [dependencies]
 laravel-rust = "0.3"
-laravel-rust-impersonate = { git = "https://github.com/bowerbird-si/laravel-rust-impersonate" }
+laravel-rust-impersonate = "0.1"
 ```
 
 ```rust
