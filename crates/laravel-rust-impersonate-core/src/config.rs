@@ -4,8 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::cookie::DEFAULT_REMEMBER_COOKIE_PREFIX;
+use crate::cookie::{DEFAULT_REMEMBER_COOKIE_PREFIX, is_valid_cookie_name};
 use crate::error::ImpersonateError;
+use crate::redirect::validate_configured_redirect;
 
 /// Default session key storing the original impersonator user ID
 /// (`config('laravel-impersonate.session_key')`).
@@ -136,7 +137,22 @@ impl ImpersonateConfig {
         self
     }
 
-    /// Validates that required keys are non-empty, distinct, and contain no control characters.
+    /// Derived session key storing the credential binding digest.
+    #[must_use]
+    pub fn credential_binding_key(&self) -> String {
+        format!("{}:binding", self.session_key)
+    }
+
+    /// Derived session key storing the server-side single-use restoration grant ID.
+    #[must_use]
+    pub fn grant_id_key(&self) -> String {
+        format!("{}:grant", self.session_key)
+    }
+
+    /// Validates that required keys are non-empty, distinct across the entire key namespace
+    /// (including derived binding/grant keys, saved remember-cookie key, redirect override key,
+    /// and dotted Laravel session path aliasing), contain no control characters, and that
+    /// configured redirect targets are structurally safe.
     ///
     /// # Errors
     ///
@@ -160,22 +176,80 @@ impl ImpersonateConfig {
         ] {
             if val.is_empty() || val.chars().any(char::is_control) {
                 return Err(ImpersonateError::InvalidConfiguration {
-                    field: name.to_owned(),
-                    reason: "must be non-empty and contain no control characters".to_owned(),
+                    field: name,
+                    reason: "must be non-empty and contain no control characters",
                 });
             }
         }
 
-        if self.session_key == self.session_guard
-            || self.session_key == self.session_guard_using
-            || self.session_guard == self.session_guard_using
-        {
+        if !is_valid_cookie_name(&self.remember_cookie_prefix) {
             return Err(ImpersonateError::InvalidConfiguration {
-                field: "session_key".to_owned(),
-                reason: "session_key, session_guard, and session_guard_using must be distinct".to_owned(),
+                field: "remember_cookie_prefix",
+                reason: "must be a valid RFC 6265 cookie name token",
             });
+        }
+
+        if validate_configured_redirect(&self.take_redirect_to).is_err() {
+            return Err(ImpersonateError::InvalidConfiguration {
+                field: "take_redirect_to",
+                reason: "must be 'back', a safe relative path, or a route name",
+            });
+        }
+        if validate_configured_redirect(&self.leave_redirect_to).is_err() {
+            return Err(ImpersonateError::InvalidConfiguration {
+                field: "leave_redirect_to",
+                reason: "must be 'back', a safe relative path, or a route name",
+            });
+        }
+
+        let binding_key = self.credential_binding_key();
+        let grant_key = self.grant_id_key();
+        let all_keys: [(&'static str, &str); 7] = [
+            ("session_key", self.session_key.as_str()),
+            ("session_guard", self.session_guard.as_str()),
+            ("session_guard_using", self.session_guard_using.as_str()),
+            ("session_key", binding_key.as_str()),
+            ("session_key", grant_key.as_str()),
+            ("remember_cookie_prefix", self.remember_cookie_prefix.as_str()),
+            (
+                "leave_redirect_session_key",
+                self.leave_redirect_session_key.as_str(),
+            ),
+        ];
+
+        // Reject reserved framework session namespaces.
+        for (field, key) in &all_keys {
+            for reserved in ["_auth", "_token", "_flash", "_previous"] {
+                if keys_alias(key, reserved) {
+                    return Err(ImpersonateError::InvalidConfiguration {
+                        field,
+                        reason: "must not alias reserved framework session keys",
+                    });
+                }
+            }
+        }
+
+        // Reject exact or dotted-path collisions between any two package keys.
+        for i in 0..all_keys.len() {
+            for j in (i + 1)..all_keys.len() {
+                if keys_alias(all_keys[i].1, all_keys[j].1) {
+                    return Err(ImpersonateError::InvalidConfiguration {
+                        field: all_keys[i].0,
+                        reason: "impersonation session keys must not collide or alias via dot-notation",
+                    });
+                }
+            }
         }
 
         Ok(())
     }
+}
+
+/// Returns `true` if `a` and `b` are equal or one is a dotted-path ancestor of the other.
+fn keys_alias(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    a.strip_prefix(b).is_some_and(|rest| rest.starts_with('.'))
+        || b.strip_prefix(a).is_some_and(|rest| rest.starts_with('.'))
 }

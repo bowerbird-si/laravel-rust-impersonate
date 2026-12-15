@@ -20,8 +20,9 @@ pub mod routes;
 
 pub use laravel_rust_impersonate_core::manager::compute_credential_binding;
 pub use laravel_rust_impersonate_core::{
-    Impersonatable, ImpersonateConfig, ImpersonateError, ImpersonateManager, LeaveImpersonation,
-    RedirectTarget, RememberCookieRecord, TakeImpersonation, find_remember_cookie, parse_cookie_header,
+    GrantStore, Impersonatable, ImpersonateConfig, ImpersonateError, ImpersonateManager,
+    ImpersonationAuditEvent, LeaveImpersonation, RedirectTarget, RememberCookieRecord, RestorationGrant,
+    TakeImpersonation, find_remember_cookie, find_remember_cookie_strict, parse_auth_id, parse_cookie_header,
     parse_redirect_target,
 };
 

@@ -97,10 +97,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = ImpersonateConfig::new()
         .with_take_redirect_to("/dashboard")
         .with_leave_redirect_to("/admin");
-    let provider = ImpersonateServiceProvider::with_config(config)?;
+    let provider = ImpersonateServiceProvider::with_config(config)?.with_provider::<Users>();
 
     let _app = Application::configure()
-        .replace_env(laravel::config::Env::default())
+        .replace_env(laravel::config::Env::from_iter([("SESSION_DRIVER", "memory")]))
         .with_providers(|providers| {
             providers.add(provider);
         })

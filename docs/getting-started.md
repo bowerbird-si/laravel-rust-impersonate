@@ -5,14 +5,15 @@ Install `laravel-rust-impersonate`, implement the `Impersonatable` policy trait 
 ## Prerequisites
 
 - Rust 1.99 or newer (edition 2024)
-- A Laravel for Rust 0.3 application with a session guard configured via `with_auth` and routes in the `web` group (`EncryptCookies`, `StartSession`, and `PreventRequestForgery`)
+- A Laravel for Rust 0.3 application with a **server-side session driver** (`SESSION_DRIVER=file`, `database`, `redis`, `memory`, or a custom store — the stateless `cookie` driver is rejected), a session guard configured via `with_auth`, and routes in the `web` group (`EncryptCookies`, `StartSession`, and `PreventRequestForgery`)
 
 ## Install
 
-Add the adapter crate to `Cargo.toml`:
+Add `laravel-rust` and `laravel-rust-impersonate` to `Cargo.toml`:
 
 ```toml
 [dependencies]
+laravel-rust = "0.3"
 laravel-rust-impersonate = { git = "https://github.com/bowerbird-si/laravel-rust-impersonate" }
 ```
 
@@ -126,10 +127,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = ImpersonateConfig::new()
         .with_take_redirect_to("/dashboard")
         .with_leave_redirect_to("/admin");
-    let provider = ImpersonateServiceProvider::with_config(config)?;
+    let provider = ImpersonateServiceProvider::with_config(config)?.with_provider::<Users>();
 
     let _app = Application::configure()
-        .replace_env(laravel::config::Env::default())
+        .replace_env(laravel::config::Env::from_iter([("SESSION_DRIVER", "memory")]))
         .with_providers(|providers| {
             providers.add(provider);
         })

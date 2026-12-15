@@ -329,7 +329,12 @@ fn leave_cannot_escalate_when_not_impersonating_or_session_tampered() {
     let err = mgr
         .leave(&mut auth, &mut session, &mut cookies, &mut events)
         .unwrap_err();
-    assert_eq!(err, ImpersonateError::ImpersonatorCredentialChanged);
+    assert!(matches!(
+        err,
+        ImpersonateError::InvalidSessionState {
+            reason: "restoration grant does not match active session"
+        }
+    ));
     assert!(!mgr.is_impersonating(&session));
     assert!(auth.current_user("web", &session).unwrap().is_none());
 }
@@ -593,7 +598,12 @@ fn out_of_band_login_cannot_inherit_leave_restoration_authority() {
     let err = mgr
         .leave(&mut auth, &mut session, &mut cookies, &mut events)
         .unwrap_err();
-    assert_eq!(err, ImpersonateError::ImpersonatorCredentialChanged);
+    assert!(matches!(
+        err,
+        ImpersonateError::InvalidSessionState {
+            reason: "restoration grant does not match active session"
+        }
+    ));
     assert!(!mgr.has_any_impersonation_state(&session));
     assert!(auth.current_user("web", &session).unwrap().is_none());
 }
@@ -628,4 +638,474 @@ fn partial_or_null_impersonation_session_state_fails_closed() {
     assert!(matches!(leave_err, ImpersonateError::InvalidSessionState { .. }));
     assert!(!mgr.has_any_impersonation_state(&session));
     assert!(auth.current_user("web", &session).unwrap().is_none());
+}
+
+#[test]
+fn transition_failure_on_take_and_leave_fails_closed_unconditionally() {
+    // 1. Reference guard regeneration failure during take must leave NO user authenticated
+    //    and NO password_hash_* or impersonation keys.
+    let (mgr, mut auth, mut session, mut cookies, mut events) = setup();
+    let admin = auth.standard_login("web", "1", &mut session).unwrap();
+    let member = auth.find_user_by_id("web", "2").unwrap();
+    session.fail_next_regenerate();
+    let err = mgr
+        .take(
+            &admin,
+            &member,
+            Some("web"),
+            &mut auth,
+            &mut session,
+            &mut cookies,
+            &mut events,
+        )
+        .unwrap_err();
+    assert_eq!(err, ImpersonateError::storage("session_regenerate"));
+    assert!(auth.current_user("web", &session).unwrap().is_none());
+    assert!(
+        session
+            .get(&InMemoryAuth::<TestUser>::password_hash_session_key("web"))
+            .is_none()
+    );
+    assert!(!mgr.has_any_impersonation_state(&session));
+    assert!(events.events().is_empty());
+
+    // 2. Reference guard regeneration failure during leave must NOT leave the restored admin
+    //    authenticated under the old session ID.
+    let (mgr, mut auth, mut session, mut cookies, mut events) = setup();
+    let admin = auth.standard_login("web", "1", &mut session).unwrap();
+    let member = auth.find_user_by_id("web", "2").unwrap();
+    mgr.take(
+        &admin,
+        &member,
+        Some("web"),
+        &mut auth,
+        &mut session,
+        &mut cookies,
+        &mut events,
+    )
+    .unwrap();
+    events.clear();
+    session.fail_next_regenerate();
+    let err = mgr
+        .leave(&mut auth, &mut session, &mut cookies, &mut events)
+        .unwrap_err();
+    assert_eq!(err, ImpersonateError::storage("session_regenerate"));
+    assert!(
+        auth.current_user("web", &session).unwrap().is_none(),
+        "failed leave must not leave admin or target authenticated"
+    );
+    assert!(
+        session
+            .get(&InMemoryAuth::<TestUser>::password_hash_session_key("web"))
+            .is_none()
+    );
+    assert!(!mgr.has_any_impersonation_state(&session));
+    assert!(events.events().is_empty());
+
+    // 3. Custom guard that writes login/password_hash WITHOUT rotating, followed by manager's
+    //    fallback session.regenerate() failing -> manager must unconditionally invalidate auth.
+    struct NonRotatingGuard(InMemoryAuth<TestUser>);
+    impl AuthGuards<TestUser> for NonRotatingGuard {
+        fn guard_names(&self) -> Vec<String> {
+            self.0.guard_names()
+        }
+        fn default_guard(&self) -> &str {
+            self.0.default_guard()
+        }
+        fn validate_guard_provider(&self, guard: &str) -> Result<(), ImpersonateError> {
+            self.0.validate_guard_provider(guard)
+        }
+        fn current_user(
+            &self,
+            guard: &str,
+            session: &dyn SessionStore,
+        ) -> Result<Option<TestUser>, ImpersonateError> {
+            self.0.current_user(guard, session)
+        }
+        fn find_user_by_id(&self, guard: &str, id: &str) -> Result<TestUser, ImpersonateError> {
+            self.0.find_user_by_id(guard, id)
+        }
+        fn quiet_login(
+            &mut self,
+            guard: &str,
+            user: &TestUser,
+            session: &mut dyn SessionStore,
+        ) -> Result<(), ImpersonateError> {
+            session.put(
+                &InMemoryAuth::<TestUser>::login_session_key(guard),
+                Value::String(user.impersonate_id()),
+            );
+            if let Some(h) = user.auth_password_hash() {
+                session.put(
+                    &InMemoryAuth::<TestUser>::password_hash_session_key(guard),
+                    Value::String(h.to_owned()),
+                );
+            }
+            Ok(())
+        }
+        fn quiet_logout(
+            &mut self,
+            guard: &str,
+            session: &mut dyn SessionStore,
+            cookies: &mut dyn CookieStore,
+        ) -> Result<(), ImpersonateError> {
+            self.0.quiet_logout(guard, session, cookies)
+        }
+        fn force_invalidate_auth(&mut self, session: &mut dyn SessionStore, cookies: &mut dyn CookieStore) {
+            self.0.force_invalidate_auth(session, cookies);
+        }
+    }
+
+    let (mgr, base_auth, mut session, mut cookies, mut events) = setup();
+    let mut custom = NonRotatingGuard(base_auth);
+    let admin = custom.0.standard_login("web", "1", &mut session).unwrap();
+    let member = custom.find_user_by_id("web", "2").unwrap();
+    session.fail_next_regenerate();
+    let err = mgr
+        .take(
+            &admin,
+            &member,
+            Some("web"),
+            &mut custom,
+            &mut session,
+            &mut cookies,
+            &mut events,
+        )
+        .unwrap_err();
+    assert_eq!(err, ImpersonateError::storage("session_regenerate"));
+    assert!(custom.current_user("web", &session).unwrap().is_none());
+    assert!(
+        session
+            .get(&InMemoryAuth::<TestUser>::password_hash_session_key("web"))
+            .is_none()
+    );
+    assert!(!mgr.has_any_impersonation_state(&session));
+}
+
+#[test]
+fn out_of_band_same_target_relogin_cannot_inherit_restoration_authority() {
+    let (mgr, mut auth, mut session, mut cookies, mut events) = setup();
+    let admin = auth.standard_login("web", "1", &mut session).unwrap();
+    let member = auth.find_user_by_id("web", "2").unwrap();
+    mgr.take(
+        &admin,
+        &member,
+        Some("web"),
+        &mut auth,
+        &mut session,
+        &mut cookies,
+        &mut events,
+    )
+    .unwrap();
+
+    // Fresh independent login to the SAME target user (#2) rotates the session ID.
+    // Even without calling on_real_login(), leave MUST NOT inherit restoration authority.
+    auth.standard_login("web", "2", &mut session).unwrap();
+
+    let err = mgr
+        .leave(&mut auth, &mut session, &mut cookies, &mut events)
+        .unwrap_err();
+    assert_eq!(
+        err,
+        ImpersonateError::InvalidSessionState {
+            reason: "restoration grant does not match active session"
+        }
+    );
+    assert!(auth.current_user("web", &session).unwrap().is_none());
+    assert!(!mgr.has_any_impersonation_state(&session));
+}
+
+#[test]
+fn single_use_grant_prevents_replay_after_leave_or_clear() {
+    let (mgr, mut auth, mut session, mut cookies, mut events) = setup();
+    let admin = auth.standard_login("web", "1", &mut session).unwrap();
+    let member = auth.find_user_by_id("web", "2").unwrap();
+    mgr.take(
+        &admin,
+        &member,
+        Some("web"),
+        &mut auth,
+        &mut session,
+        &mut cookies,
+        &mut events,
+    )
+    .unwrap();
+
+    // Capture a full snapshot of the during-impersonation session (simulating a saved cookie
+    // or a concurrent second leave request reading the same snapshot).
+    let mut replayed_session = session.clone();
+
+    // First leave succeeds and consumes the grant atomically.
+    mgr.leave(&mut auth, &mut session, &mut cookies, &mut events)
+        .unwrap();
+    assert_eq!(auth.current_user("web", &session).unwrap().unwrap().id, 1);
+
+    // Replaying the captured during-impersonation session MUST fail closed.
+    let err = mgr
+        .leave(&mut auth, &mut replayed_session, &mut cookies, &mut events)
+        .unwrap_err();
+    assert_eq!(
+        err,
+        ImpersonateError::InvalidSessionState {
+            reason: "restoration grant missing or already consumed"
+        }
+    );
+    assert!(auth.current_user("web", &replayed_session).unwrap().is_none());
+    assert!(!mgr.has_any_impersonation_state(&replayed_session));
+
+    // Also verify clear() / on_real_login() / on_real_logout() revoke the grant.
+    let mut session2 = InMemorySession::new("sid-revoke");
+    let admin = auth.standard_login("web", "1", &mut session2).unwrap();
+    mgr.take(
+        &admin,
+        &member,
+        Some("web"),
+        &mut auth,
+        &mut session2,
+        &mut cookies,
+        &mut events,
+    )
+    .unwrap();
+    let mut snapshot_before_clear = session2.clone();
+    mgr.on_real_logout(&mut session2);
+    let err = mgr
+        .leave(&mut auth, &mut snapshot_before_clear, &mut cookies, &mut events)
+        .unwrap_err();
+    assert_eq!(
+        err,
+        ImpersonateError::InvalidSessionState {
+            reason: "restoration grant missing or already consumed"
+        }
+    );
+}
+
+#[test]
+fn leave_rejects_partially_damaged_records_and_unauthorized_saved_cookie() {
+    // 1. Missing session_guard_using key (deleted from session) must fail closed, not default to "web".
+    let (mgr, mut auth, mut session, mut cookies, mut events) = setup();
+    let admin = auth.standard_login("web", "1", &mut session).unwrap();
+    let member = auth.find_user_by_id("web", "2").unwrap();
+    mgr.take(
+        &admin,
+        &member,
+        None,
+        &mut auth,
+        &mut session,
+        &mut cookies,
+        &mut events,
+    )
+    .unwrap();
+    session.forget(mgr.get_session_guard_using());
+    let err = mgr
+        .leave(&mut auth, &mut session, &mut cookies, &mut events)
+        .unwrap_err();
+    assert_eq!(
+        err,
+        ImpersonateError::InvalidSessionState {
+            reason: "missing or malformed target guard"
+        }
+    );
+    assert!(auth.current_user("web", &session).unwrap().is_none());
+
+    // 2. Empty string or wrong-typed session_guard_using must fail closed.
+    let (mgr, mut auth, mut session, mut cookies, mut events) = setup();
+    let admin = auth.standard_login("web", "1", &mut session).unwrap();
+    mgr.take(
+        &admin,
+        &member,
+        None,
+        &mut auth,
+        &mut session,
+        &mut cookies,
+        &mut events,
+    )
+    .unwrap();
+    session.put(mgr.get_session_guard_using(), Value::String(String::new()));
+    let err = mgr
+        .leave(&mut auth, &mut session, &mut cookies, &mut events)
+        .unwrap_err();
+    assert_eq!(
+        err,
+        ImpersonateError::InvalidSessionState {
+            reason: "missing or malformed target guard"
+        }
+    );
+
+    // 3. Saved remember cookie tampered to an unrelated cookie name must fail closed BEFORE login.
+    let (mgr, mut auth, mut session, mut cookies, mut events) = setup();
+    let admin = auth.standard_login("web", "1", &mut session).unwrap();
+    mgr.take(
+        &admin,
+        &member,
+        Some("web"),
+        &mut auth,
+        &mut session,
+        &mut cookies,
+        &mut events,
+    )
+    .unwrap();
+    session.put(
+        &mgr.config().remember_cookie_prefix,
+        serde_json::json!(["csrf_token", "injected-value"]),
+    );
+    let err = mgr
+        .leave(&mut auth, &mut session, &mut cookies, &mut events)
+        .unwrap_err();
+    assert_eq!(
+        err,
+        ImpersonateError::InvalidSessionState {
+            reason: "malformed or unauthorized saved remember cookie"
+        }
+    );
+    assert!(auth.current_user("web", &session).unwrap().is_none());
+    assert!(cookies.queued_cookies().is_empty());
+}
+
+#[test]
+fn remember_cookie_matching_rejects_substrings_ambiguity_and_control_trimming() {
+    use laravel_rust_impersonate_core::{
+        find_remember_cookie, find_remember_cookie_strict, parse_cookie_header,
+    };
+
+    // Unrelated cookie containing "remember_web" as a substring MUST NOT match.
+    let decoy = vec![
+        ("app_remember_web_banner".to_owned(), "dismissed".to_owned()),
+        ("remember_web".to_owned(), "real-recaller".to_owned()),
+    ];
+    let selected = find_remember_cookie_strict(&decoy, "remember_web")
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.name, "remember_web");
+    assert_eq!(selected.value, "real-recaller");
+
+    let only_decoy = vec![("app_remember_web".to_owned(), "decoy".to_owned())];
+    assert!(find_remember_cookie(&only_decoy, "remember_web").is_none());
+
+    // Duplicate/ambiguous matching remember cookies MUST fail closed.
+    let ambiguous = vec![
+        ("remember_web".to_owned(), "v1".to_owned()),
+        ("remember_web_59ba36".to_owned(), "v2".to_owned()),
+    ];
+    assert!(matches!(
+        find_remember_cookie_strict(&ambiguous, "remember_web"),
+        Err(ImpersonateError::InvalidSessionState {
+            reason: "ambiguous remember cookie"
+        })
+    ));
+
+    // Control characters around cookie delimiters must be rejected, not silently trimmed.
+    let parsed = parse_cookie_header("a=ok; \r\nremember_web=bad; c=val\r\n; d=good");
+    assert_eq!(
+        parsed,
+        vec![
+            ("a".to_owned(), "ok".to_owned()),
+            ("d".to_owned(), "good".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn config_validation_rejects_full_namespace_and_dotted_aliasing() {
+    use laravel_rust_impersonate_core::ImpersonateConfig;
+
+    // Colliding with derived :binding or :grant keys.
+    let cfg = ImpersonateConfig::new().with_session_guard("impersonated_by:binding");
+    assert!(cfg.validate().is_err());
+
+    let cfg = ImpersonateConfig::new().with_session_guard_using("impersonated_by:grant");
+    assert!(cfg.validate().is_err());
+
+    // Dotted path aliasing (e.g. "imp" vs "imp.guard").
+    let cfg = ImpersonateConfig::new()
+        .with_session_key("imp")
+        .with_session_guard("imp.guard");
+    assert!(cfg.validate().is_err());
+
+    // Reserved Laravel namespace collision.
+    let cfg = ImpersonateConfig::new().with_session_key("_auth.custom");
+    assert!(cfg.validate().is_err());
+
+    // Unsafe configured redirect target rejected at config validation time.
+    let cfg = ImpersonateConfig::new().with_take_redirect_to("https://evil.test/steal");
+    assert!(cfg.validate().is_err());
+    let cfg = ImpersonateConfig::new().with_leave_redirect_to("//evil.test/steal");
+    assert!(cfg.validate().is_err());
+}
+
+#[test]
+fn debug_and_error_formatting_redact_sentinel_secrets() {
+    use laravel_rust_impersonate_core::{
+        LeaveImpersonation, RememberCookieRecord, RestorationGrant, TakeImpersonation,
+    };
+
+    const SENTINEL_PW: &str = "SENTINEL_PW_HASH_9f8e7d";
+    const SENTINEL_TOK: &str = "SENTINEL_REMEMBER_TOKEN_1a2b3c";
+    const SENTINEL_COOKIE: &str = "SENTINEL_COOKIE_VALUE_4d5e6f";
+    const SENTINEL_GRANT: &str = "SENTINEL_GRANT_SECRET_001122";
+
+    #[derive(Debug, Clone)]
+    struct SecretUser {
+        id: u64,
+        #[allow(dead_code)]
+        password_hash: String,
+        #[allow(dead_code)]
+        remember_token: String,
+    }
+    impl Impersonatable for SecretUser {
+        fn impersonate_id(&self) -> String {
+            self.id.to_string()
+        }
+        fn auth_password_hash(&self) -> Option<&str> {
+            Some(&self.password_hash)
+        }
+        fn remember_token(&self) -> Option<&str> {
+            Some(&self.remember_token)
+        }
+    }
+
+    let admin = SecretUser {
+        id: 1,
+        password_hash: SENTINEL_PW.to_owned(),
+        remember_token: SENTINEL_TOK.to_owned(),
+    };
+    let member = SecretUser {
+        id: 2,
+        password_hash: "SENTINEL_TARGET_PW_556677".to_owned(),
+        remember_token: "SENTINEL_TARGET_TOK_889900".to_owned(),
+    };
+
+    let take_ev = TakeImpersonation::new(admin.clone(), member.clone(), "web", "web");
+    let leave_ev = LeaveImpersonation::new(admin, Some(member), "web", "web");
+    let cookie = RememberCookieRecord::new("remember_web", SENTINEL_COOKIE).unwrap();
+    let grant = RestorationGrant::new(
+        SENTINEL_GRANT,
+        "web",
+        "1",
+        "web",
+        "2",
+        "SENTINEL_SID_334455",
+        "SENTINEL_BIND_667788",
+    );
+    let err = ImpersonateError::storage("find_user");
+
+    let formatted = format!("{take_ev:?} | {leave_ev:?} | {cookie:?} | {grant:?} | {err:?} | {err}");
+    for secret in [
+        SENTINEL_PW,
+        SENTINEL_TOK,
+        SENTINEL_COOKIE,
+        SENTINEL_GRANT,
+        "SENTINEL_TARGET_PW_556677",
+        "SENTINEL_TARGET_TOK_889900",
+        "SENTINEL_SID_334455",
+        "SENTINEL_BIND_667788",
+    ] {
+        assert!(
+            !formatted.contains(secret),
+            "formatted output leaked sentinel `{secret}`: {formatted}"
+        );
+    }
+
+    let audit = take_ev.audit_event();
+    assert_eq!(audit.impersonator_id, "1");
+    assert_eq!(audit.impersonated_id.as_deref(), Some("2"));
 }

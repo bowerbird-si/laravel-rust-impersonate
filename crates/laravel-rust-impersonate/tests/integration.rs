@@ -16,9 +16,10 @@ use laravel::routing::{Params, Router};
 use laravel::session::Session;
 use laravel::testing::{TestResponse, prelude::*};
 use laravel_rust_impersonate::{
-    Impersonatable, ImpersonateConfig, ImpersonateRouterExt, ImpersonateServiceProvider, LeaveImpersonation,
-    NamedRouteTable, ProtectFromImpersonation, TakeImpersonation, can_be_impersonated, can_impersonate,
-    is_impersonating, is_impersonating_user, on_real_login, on_real_logout,
+    CookieMutation, Impersonatable, ImpersonateConfig, ImpersonateError, ImpersonateRouterExt,
+    ImpersonateServiceProvider, LaravelImpersonate, LeaveImpersonation, NamedRouteTable,
+    ProtectFromImpersonation, TakeImpersonation, can_be_impersonated, can_impersonate, is_impersonating,
+    is_impersonating_user, on_real_login, on_real_logout,
 };
 use serde_json::Value;
 
@@ -852,4 +853,407 @@ async fn helpers_and_real_login_logout_clear_work_end_to_end() {
         parse_kv(&apply_cookies(app.get("/whoami"), &jar2).await.text())["imp"],
         "false"
     );
+}
+
+#[tokio::test]
+async fn cookie_session_driver_is_rejected_for_impersonation() {
+    let key = format!("base64:{}", "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=");
+    let cookie_env = Env::from_iter([
+        ("APP_ENV", "testing"),
+        ("APP_URL", "https://app.example.test"),
+        ("APP_KEY", key.as_str()),
+        ("SESSION_DRIVER", "cookie"),
+    ]);
+
+    let users = TestUsers::seeded();
+    let app = Application::configure()
+        .replace_env(cookie_env)
+        .with_providers(|providers| {
+            providers.add(ImpersonateServiceProvider::new());
+        })
+        .with_services(move |services| {
+            services.instance(users.clone());
+        })
+        .with_auth(|auth, _| {
+            auth.session::<TestUsers>();
+        })
+        .with_routing(|routing, _| {
+            routing.web(app_routes);
+        })
+        .create();
+
+    let mut jar = HashMap::new();
+    let login = app.post("/test-login/1").await;
+    login.assert_ok();
+    merge_cookies(&mut jar, &login);
+
+    // Cookie session driver cannot revoke saved cookies on leave -> must refuse take (500).
+    let take = apply_cookies(app.post("/impersonate/take/2"), &jar).await;
+    take.assert_status(500);
+    merge_cookies(&mut jar, &take);
+
+    let who = apply_cookies(app.get("/whoami"), &jar).await;
+    let kv = parse_kv(&who.text());
+    assert_eq!(kv["uid"], "1");
+    assert_eq!(kv["imp"], "false");
+}
+
+#[tokio::test]
+async fn saved_session_replay_and_concurrent_leave_restore_at_most_once() {
+    let users = TestUsers::seeded();
+    let app = build_app(
+        users,
+        ImpersonateConfig::default(),
+        NamedRouteTable::new(),
+        RecordedEvents::default(),
+    );
+
+    let mut jar = HashMap::new();
+    let login = app.post("/test-login/1").await;
+    merge_cookies(&mut jar, &login);
+    let take = apply_cookies(app.post("/impersonate/take/2"), &jar).await;
+    take.assert_status(302);
+    merge_cookies(&mut jar, &take);
+
+    // Clone the during-impersonation cookie jar before leaving.
+    let saved_during_impersonation = jar.clone();
+
+    // Two concurrent leave requests carrying the exact same session cookie:
+    // the atomic single-use grant ensures EXACTLY ONE succeeds (302) and the other fails (403).
+    let (res_a, res_b) = tokio::join!(
+        apply_cookies(app.post("/impersonate/leave"), &jar),
+        apply_cookies(app.post("/impersonate/leave"), &saved_during_impersonation),
+    );
+    let mut statuses = [res_a.status().as_u16(), res_b.status().as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [302, 403], "only one concurrent leave may succeed");
+
+    // Replaying the saved during-impersonation cookie jar after leave also fails closed.
+    let replay = apply_cookies(app.post("/impersonate/leave"), &saved_during_impersonation).await;
+    replay.assert_status(403);
+}
+
+#[tokio::test]
+async fn same_target_relogin_and_recaller_only_session_cannot_leave() {
+    let users = TestUsers::seeded();
+    let app = Application::configure()
+        .replace_env(test_env())
+        .with_providers(|providers| {
+            providers.add(ImpersonateServiceProvider::new().with_provider::<TestUsers>());
+        })
+        .with_services(move |services| {
+            services.instance(users.clone());
+        })
+        .with_auth(|auth, _| {
+            auth.session::<TestUsers>();
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                app_routes(route);
+                route.post("/drop-auth-key", |session: Session| async move {
+                    session.forget("_auth.web");
+                    "dropped"
+                });
+            });
+        })
+        .create();
+
+    // 1. Out-of-band fresh login to the SAME target (#2) rotates session ID -> leave fails closed.
+    let mut jar = HashMap::new();
+    merge_cookies(&mut jar, &app.post("/test-login/1").await);
+    let take = apply_cookies(app.post("/impersonate/take/2"), &jar).await;
+    take.assert_status(302);
+    merge_cookies(&mut jar, &take);
+
+    let relogin_same = apply_cookies(app.post("/test-login/2"), &jar).await;
+    relogin_same.assert_ok();
+    merge_cookies(&mut jar, &relogin_same);
+
+    let leave_after_same = apply_cookies(app.post("/impersonate/leave"), &jar).await;
+    leave_after_same.assert_status(403);
+    merge_cookies(&mut jar, &leave_after_same);
+    assert_eq!(
+        parse_kv(&apply_cookies(app.get("/whoami"), &jar).await.text())["uid"],
+        "0"
+    );
+
+    // 2. Dropping _auth.web while sending a valid remember_web cookie for #2 must NOT let
+    //    leave auto-authenticate #2 via recaller cookie and restore admin #1.
+    let member_rem = app.post("/test-login-remember/2").await;
+    member_rem.assert_ok();
+    let member_remember_cookie = cookie_pairs(&member_rem)
+        .into_iter()
+        .find(|(k, _)| k == "remember_web")
+        .expect("remember_web for member #2")
+        .1;
+
+    let mut jar2 = HashMap::new();
+    merge_cookies(&mut jar2, &app.post("/test-login/1").await);
+    let take2 = apply_cookies(app.post("/impersonate/take/2"), &jar2).await;
+    take2.assert_status(302);
+    merge_cookies(&mut jar2, &take2);
+
+    let drop_res = apply_cookies(app.post("/drop-auth-key"), &jar2).await;
+    drop_res.assert_ok();
+    merge_cookies(&mut jar2, &drop_res);
+
+    // Attach member #2's valid remember_web cookie alongside the auth-less session.
+    jar2.insert("remember_web".to_owned(), member_remember_cookie);
+    let leave_recaller = apply_cookies(app.post("/impersonate/leave"), &jar2).await;
+    leave_recaller.assert_status(403);
+}
+
+#[tokio::test]
+async fn remember_cookie_is_encrypted_in_session_and_ignores_decoy_cookies() {
+    let users = TestUsers::seeded();
+    let app = Application::configure()
+        .replace_env(test_env())
+        .with_providers(|providers| {
+            providers.add(ImpersonateServiceProvider::new());
+        })
+        .with_services(move |services| {
+            services.instance(users.clone());
+        })
+        .with_auth(|auth, _| {
+            auth.session::<TestUsers>();
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                app_routes(route);
+                route.get("/raw-saved-remember", |session: Session| async move {
+                    session
+                        .get::<Value>("remember_web")
+                        .map_or_else(|| "none".to_owned(), |v| v.to_string())
+                });
+            });
+        })
+        .create();
+
+    let mut jar = HashMap::new();
+    let login = app.post("/test-login-remember/1").await;
+    login.assert_ok();
+    merge_cookies(&mut jar, &login);
+
+    // Inject an unrelated decoy cookie containing "remember_web" as a substring before take.
+    jar.insert("app_remember_web_banner".to_owned(), "dismissed".to_owned());
+
+    let take = apply_cookies(app.post("/impersonate/take/2"), &jar).await;
+    take.assert_status(302);
+    merge_cookies(&mut jar, &take);
+    assert!(
+        !jar.contains_key("remember_web"),
+        "real remember_web must be forgotten even when decoy cookie is present"
+    );
+
+    // Inspect raw session storage: saved remember_web MUST be encrypted (not plaintext token/JSON array).
+    let raw = apply_cookies(app.get("/raw-saved-remember"), &jar).await;
+    raw.assert_ok();
+    let body = raw.text();
+    let parsed: Value = serde_json::from_str(&body).expect("encrypted envelope JSON");
+    assert_eq!(parsed["v"], 1);
+    assert!(parsed["payload"].as_str().is_some_and(|p| !p.is_empty()));
+    assert!(
+        !body.contains("remember_web") && !body.contains("fingerprint"),
+        "session must not contain plaintext recaller cookie fields: {body}"
+    );
+}
+
+#[tokio::test]
+async fn invalid_redirect_and_failing_listener_fail_closed_without_partial_switch() {
+    // 1. Invalid session leave_redirect_to is rejected BEFORE leave() switches identity.
+    let users = TestUsers::seeded();
+    let app = Application::configure()
+        .replace_env(test_env())
+        .with_providers(|providers| {
+            providers.add(ImpersonateServiceProvider::new());
+        })
+        .with_services(move |services| {
+            services.instance(users.clone());
+        })
+        .with_auth(|auth, _| {
+            auth.session::<TestUsers>();
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                app_routes(route);
+                route.post("/set-bad-leave-redirect", |session: Session| async move {
+                    session.put("laravel-impersonate:leave_redirect_to", "https://evil.test/steal");
+                    "ok"
+                });
+                route.post("/set-cross-origin-prev", |session: Session| async move {
+                    session.put("_previous.url", "https://evil.test/phish");
+                    "ok"
+                });
+            });
+        })
+        .create();
+
+    let mut jar = HashMap::new();
+    merge_cookies(&mut jar, &app.post("/test-login-remember/1").await);
+    let take = apply_cookies(app.post("/impersonate/take/2"), &jar).await;
+    take.assert_status(302);
+    merge_cookies(&mut jar, &take);
+
+    let bad = apply_cookies(app.post("/set-bad-leave-redirect"), &jar).await;
+    bad.assert_ok();
+    merge_cookies(&mut jar, &bad);
+
+    // Leave fails with 500 BEFORE identity switch; user remains #2 and impersonation is still active.
+    let failed_leave = apply_cookies(app.post("/impersonate/leave"), &jar).await;
+    failed_leave.assert_status(500);
+    merge_cookies(&mut jar, &failed_leave);
+    let who = parse_kv(&apply_cookies(app.get("/whoami"), &jar).await.text());
+    assert_eq!(who["uid"], "2", "identity must not switch on invalid redirect");
+    assert_eq!(
+        who["imp"], "true",
+        "grant and session must remain intact when pre-validation fails"
+    );
+
+    // 2. Cross-origin `_previous.url` in ProtectFromImpersonation falls back to "/", never evil.test.
+    let prev = apply_cookies(app.post("/set-cross-origin-prev"), &jar).await;
+    prev.assert_ok();
+    merge_cookies(&mut jar, &prev);
+    let blocked = apply_cookies(app.get("/protected"), &jar).await;
+    blocked.assert_status(302);
+    assert_eq!(
+        blocked.headers().get("location").and_then(|v| v.to_str().ok()),
+        Some("/")
+    );
+
+    // 3. Failing TakeImpersonation listener must fail closed (session invalidated, target NOT logged in).
+    let users2 = TestUsers::seeded();
+    let app_fail_ev = Application::configure()
+        .replace_env(test_env())
+        .with_providers(|providers| {
+            providers.add(ImpersonateServiceProvider::new());
+        })
+        .with_services(move |services| {
+            services.instance(users2.clone());
+        })
+        .with_auth(|auth, _| {
+            auth.session::<TestUsers>();
+        })
+        .with_events(|events, _| {
+            events.listen(|_ev: Event<TakeImpersonation<TestUser>>| async move {
+                Err::<(), laravel::Error>(laravel::abort_with(500, "SENTINEL_LISTENER_SECRET_999"))
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.web(app_routes);
+        })
+        .create();
+
+    let mut jar2 = HashMap::new();
+    merge_cookies(&mut jar2, &app_fail_ev.post("/test-login/1").await);
+    let failed_take = apply_cookies(app_fail_ev.post("/impersonate/take/2"), &jar2).await;
+    failed_take.assert_status(500);
+    assert!(
+        !failed_take.text().contains("SENTINEL_LISTENER_SECRET_999"),
+        "HTTP error must not leak backend listener error text"
+    );
+    merge_cookies(&mut jar2, &failed_take);
+    let after_fail = parse_kv(&apply_cookies(app_fail_ev.get("/whoami"), &jar2).await.text());
+    assert_eq!(
+        after_fail["uid"], "0",
+        "failing take listener must invalidate session"
+    );
+    assert_eq!(after_fail["imp"], "false");
+}
+
+#[tokio::test]
+async fn provider_binding_and_fresh_actor_reload_and_debug_redaction() {
+    #[derive(Clone)]
+    struct AlternateUsers(TestUsers);
+    impl UserProvider for AlternateUsers {
+        type User = TestUser;
+        async fn find(&self, id: &u64) -> laravel::Result<Option<TestUser>> {
+            self.0.find(id).await
+        }
+        async fn find_for_login(&self, login: &str) -> laravel::Result<Option<TestUser>> {
+            self.0.find_for_login(login).await
+        }
+        async fn update_password(&self, u: &TestUser, p: &PasswordHash) -> laravel::Result<()> {
+            self.0.update_password(u, p).await
+        }
+        async fn update_remember_token(&self, u: &TestUser, t: &str) -> laravel::Result<()> {
+            self.0.update_remember_token(u, t).await
+        }
+    }
+
+    let users = TestUsers::seeded();
+    let alt = AlternateUsers(users.clone());
+    let users_for_mutate = users.clone();
+
+    let app = Application::configure()
+        .replace_env(test_env())
+        .with_providers(|providers| {
+            providers.add(ImpersonateServiceProvider::new().with_provider::<TestUsers>());
+        })
+        .with_services(move |services| {
+            services.instance(users.clone());
+            services.instance(alt.clone());
+        })
+        .with_auth(|auth, _| {
+            auth.session::<TestUsers>();
+        })
+        .with_routing(move |routing, _| {
+            let users_for_mutate = users_for_mutate.clone();
+            routing.web(move |route| {
+                app_routes(route);
+                route.post(
+                    "/take-wrong-provider",
+                    |auth: Auth<TestUser>, session: Session| async move {
+                        let svc = laravel::container::resolve::<LaravelImpersonate>().await.unwrap();
+                        let wrong = laravel::container::resolve::<AlternateUsers>().await.unwrap();
+                        let err = svc
+                            .take(&auth, &session, &*wrong, &[], &2, None)
+                            .await
+                            .unwrap_err();
+                        assert_eq!(err, ImpersonateError::ProviderMismatch);
+                        "mismatch-caught"
+                    },
+                );
+                let users_mut = users_for_mutate.clone();
+                route.post(
+                    "/stale-cache-take",
+                    move |auth: Auth<TestUser>, session: Session| {
+                        let users_mut = users_mut.clone();
+                        async move {
+                            // Load & cache admin #1 on Auth<TestUser> first, then revoke is_admin in store.
+                            let cached = auth.user().await.unwrap().unwrap();
+                            assert!(cached.can_impersonate());
+                            users_mut.users.write().unwrap().get_mut(&1).unwrap().is_admin = false;
+                            let svc = laravel::container::resolve::<LaravelImpersonate>().await.unwrap();
+                            let err = svc
+                                .take(&auth, &session, &users_mut, &[], &2, None)
+                                .await
+                                .unwrap_err();
+                            assert_eq!(err, ImpersonateError::CannotImpersonate);
+                            "stale-actor-refused"
+                        }
+                    },
+                );
+            });
+        })
+        .create();
+
+    let mut jar = HashMap::new();
+    merge_cookies(&mut jar, &app.post("/test-login/1").await);
+
+    let wrong_res = apply_cookies(app.post("/take-wrong-provider"), &jar).await;
+    wrong_res.assert_ok();
+    assert_eq!(wrong_res.text(), "mismatch-caught");
+
+    let stale_res = apply_cookies(app.post("/stale-cache-take"), &jar).await;
+    stale_res.assert_ok();
+    assert_eq!(stale_res.text(), "stale-actor-refused");
+
+    // Verify CookieMutation Debug redacts decrypted recaller values.
+    let mutation = CookieMutation::Restore {
+        name: "remember_web".to_owned(),
+        value: "SENTINEL_RECALLER_SECRET_42".to_owned(),
+    };
+    let dbg = format!("{mutation:?}");
+    assert!(!dbg.contains("SENTINEL_RECALLER_SECRET_42"));
+    assert!(dbg.contains("[REDACTED]"));
 }

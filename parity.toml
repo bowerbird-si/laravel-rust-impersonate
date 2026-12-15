@@ -256,15 +256,18 @@ tests = [
 
 [[ability]]
 id = "manager.take.policy_enforcement"
-upstream = "ImpersonateManager::take() policy hooks, self/nested refusal, actor check, and credential binding"
+upstream = "ImpersonateManager::take() policy hooks, self/nested refusal, actor check, single-use grant, and credential binding"
 status = "diverged"
 core = true
-reason = "This port enforces can_impersonate(), can_be_impersonated(), actor-identity match, self-impersonation refusal, nested-impersonation refusal, redirect safety validation, and impersonator credential-change verification directly inside ImpersonateManager so programmatic callers cannot bypass authorization or leave checks."
+reason = "This port enforces can_impersonate(), can_be_impersonated(), authoritative actor/target reload, self-impersonation refusal, nested-impersonation refusal, atomic single-use server-side restoration grants, and post-take session-ID plus credential verification directly inside ImpersonateManager and LaravelImpersonate so programmatic callers cannot bypass authorization or leave checks. Redirect safety validation runs in ImpersonateConfig::validate(), get_take_redirect_to(), get_leave_redirect_to(), and before identity switches in the HTTP handlers."
 tests = [
   "crates/laravel-rust-impersonate-core/tests/security.rs::take_enforces_both_policy_hooks_directly",
+  "crates/laravel-rust-impersonate-core/tests/security.rs::take_authorizes_using_guard_and_provider_records_not_caller_structs",
   "crates/laravel-rust-impersonate-core/tests/security.rs::take_refuses_self_impersonation_on_same_guard_but_allows_distinct_guard",
   "crates/laravel-rust-impersonate-core/tests/security.rs::take_refuses_nested_impersonation",
   "crates/laravel-rust-impersonate-core/tests/security.rs::take_refuses_unauthenticated_and_actor_mismatch",
+  "crates/laravel-rust-impersonate-core/tests/security.rs::single_use_grant_prevents_replay_after_leave_or_clear",
+  "crates/laravel-rust-impersonate-core/tests/security.rs::transition_failure_on_take_and_leave_fails_closed_unconditionally",
 ]
 
 # ---------------------------------------------------------------------------
@@ -322,7 +325,7 @@ upstream = "Impersonate::impersonate($user, $guardName = null)"
 status = "covered"
 core = true
 tests = [
-  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_same_guard_matches_php_fixtures",
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::model_trait_lifecycle_matches_php_fixtures",
   "conformance/fixtures/model-and-helpers.json#trait-lifecycle-and-hooks",
 ]
 
@@ -332,7 +335,7 @@ upstream = "Impersonate::isImpersonated(): bool"
 status = "covered"
 core = true
 tests = [
-  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_same_guard_matches_php_fixtures",
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::model_trait_lifecycle_matches_php_fixtures",
   "conformance/fixtures/model-and-helpers.json#trait-lifecycle-and-hooks",
 ]
 
@@ -342,7 +345,7 @@ upstream = "Impersonate::leaveImpersonation()"
 status = "covered"
 core = true
 tests = [
-  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_same_guard_matches_php_fixtures",
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::model_trait_lifecycle_matches_php_fixtures",
   "conformance/fixtures/model-and-helpers.json#trait-lifecycle-and-hooks",
 ]
 
@@ -373,10 +376,14 @@ tests = [
 [[ability]]
 id = "listener.clear_on_login_logout"
 upstream = "ImpersonateServiceProvider Login and Logout listeners calling clear()"
-status = "covered"
+status = "diverged"
 core = true
+reason = "Laravel for Rust 0.3 does not yet emit built-in Login/Logout framework events, so applications call on_real_login(&session) and on_real_logout(&session) from their authentication handlers. As defense in depth, single-use restoration grants are also bound to the post-take session ID so an out-of-band login or logout cannot inherit restoration authority even if the manual hook is omitted."
 tests = [
   "crates/laravel-rust-impersonate-core/tests/conformance.rs::clear_and_login_logout_events_match_php_fixtures",
+  "crates/laravel-rust-impersonate-core/tests/security.rs::out_of_band_same_target_relogin_cannot_inherit_restoration_authority",
+  "crates/laravel-rust-impersonate/tests/integration.rs::helpers_and_real_login_logout_clear_work_end_to_end",
+  "crates/laravel-rust-impersonate/tests/integration.rs::same_target_relogin_and_recaller_only_session_cannot_leave",
   "conformance/fixtures/manager-flows.json#login-event-clears-impersonation",
   "conformance/fixtures/manager-flows.json#logout-event-clears-impersonation",
 ]
@@ -418,8 +425,9 @@ tests = [
 [[ability]]
 id = "routes.macro"
 upstream = "Route::impersonate() registering impersonate and impersonate.leave routes"
-status = "covered"
+status = "diverged"
 core = true
+reason = "Router::impersonate::<U, P>() registers the same URI paths (/impersonate/take/{id}/{guard_name?} and /impersonate/leave), addressed by the exported Rust handler functions take_handler and leave_handler rather than PHP string route names (impersonate, impersonate.leave), because Laravel for Rust 0.3 identifies routes by handler function."
 tests = [
   "crates/laravel-rust-impersonate/tests/integration.rs::routes_require_post_and_enforce_csrf",
   "crates/laravel-rust-impersonate/tests/integration.rs::controller_take_and_leave_regenerate_session_and_dispatch_events",
@@ -439,10 +447,12 @@ tests = [
 [[ability]]
 id = "middleware.protect_from_impersonation"
 upstream = "ProtectFromImpersonation middleware (impersonate.protect)"
-status = "covered"
+status = "diverged"
 core = true
+reason = "Redirects browser requests back with same-origin validation on both Referer and stored previous URL (falling back to '/'), returns HTTP 403 Forbidden for JSON requests (request.expects_json()), and also blocks requests when partial or corrupted impersonation keys exist in the session."
 tests = [
   "crates/laravel-rust-impersonate/tests/integration.rs::controller_redirects_and_protect_middleware_match_php_fixtures",
+  "crates/laravel-rust-impersonate/tests/integration.rs::invalid_redirect_and_failing_listener_fail_closed_without_partial_switch",
   "conformance/fixtures/controller-and-middleware.json#middleware-protect-allows-when-not-impersonating",
   "conformance/fixtures/controller-and-middleware.json#middleware-protect-blocks-when-impersonating",
 ]
@@ -513,4 +523,39 @@ core = false
 tests = [
   "crates/laravel-rust-impersonate-core/tests/conformance.rs::find_user_by_id_matches_php_fixtures",
   "conformance/fixtures/manager-flows.json#find-user-invalid-provider",
+]
+
+# ---------------------------------------------------------------------------
+# Service provider wiring (src/ImpersonateServiceProvider.php)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "service_provider.facade_alias"
+upstream = "ImpersonateServiceProvider::register() container alias 'impersonate'"
+status = "diverged"
+core = false
+reason = "Rust uses typed dependency injection (laravel::container::resolve::<LaravelImpersonate>()) via ImpersonateServiceProvider rather than PHP's string-keyed IoC alias."
+tests = [
+  "crates/laravel-rust-impersonate/tests/integration.rs::provider_binding_and_fresh_actor_reload_and_debug_redaction",
+]
+
+[[ability]]
+id = "service_provider.session_driver_extension"
+upstream = "ImpersonateServiceProvider::registerAuthDriver() replacing Laravel's 'session' auth driver with SessionGuard"
+status = "diverged"
+core = false
+reason = "Laravel for Rust 0.3's Auth::login(&user).remember(false) already regenerates the session without emitting a Login event or mutating remember_token, so no framework session-driver monkey-patch is needed; laravel-rust-impersonate-core provides AuthGuards::quiet_login/quiet_logout for custom guards, and the stateless cookie session driver is explicitly rejected."
+tests = [
+  "crates/laravel-rust-impersonate/tests/integration.rs::controller_take_and_leave_regenerate_session_and_dispatch_events",
+  "crates/laravel-rust-impersonate/tests/integration.rs::cookie_session_driver_is_rejected_for_impersonation",
+]
+
+[[ability]]
+id = "service_provider.publish_config"
+upstream = "ImpersonateServiceProvider::boot() publishing config/laravel-impersonate.php under tag 'impersonate'"
+status = "diverged"
+core = false
+reason = "Laravel for Rust packages configure typed structs in code via ImpersonateServiceProvider::with_config(ImpersonateConfig) rather than publishing PHP config files."
+tests = [
+  "crates/laravel-rust-impersonate/tests/integration.rs::controller_redirects_and_protect_middleware_match_php_fixtures",
 ]

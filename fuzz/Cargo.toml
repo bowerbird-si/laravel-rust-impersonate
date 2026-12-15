@@ -32,3 +32,10 @@ path = "fuzz_targets/session_state_leave.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "parse_auth_id"
+path = "fuzz_targets/parse_auth_id.rs"
+test = false
+doc = false
+bench = false

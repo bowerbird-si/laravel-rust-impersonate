@@ -39,18 +39,26 @@ fn build_provider() -> Result<ImpersonateServiceProvider, laravel_rust_impersona
         .with_route("dashboard", "/dashboard")
         .with_route("admin.users", "/admin/users");
 
-    Ok(ImpersonateServiceProvider::with_config(config)?.with_routes(routes))
+    Ok(ImpersonateServiceProvider::with_config(config)?
+        .with_routes(routes)
+        .with_provider::<Users>())
 }
 ```
 
-`ImpersonateConfig::validate()` rejects empty strings, ASCII control characters, and colliding values across `session_key`, `session_guard`, and `session_guard_using` with `ImpersonateError::InvalidConfiguration`.
+`ImpersonateConfig::validate()` rejects empty strings, ASCII control characters, unsafe configured redirect targets, invalid cookie token names, reserved framework session prefixes (`_auth`, `_token`, `_flash`, `_previous`), and colliding or dotted-path-aliasing values across the entire package key namespace (`session_key`, `session_guard`, `session_guard_using`, `{session_key}:binding`, `{session_key}:grant`, `remember_cookie_prefix`, and `leave_redirect_session_key`) with `ImpersonateError::InvalidConfiguration`.
+
+## Session driver and multi-node grant store
+
+Impersonation requires a **server-side session driver** (`SESSION_DRIVER=file`, `database`, `redis`, `memory` for tests, or a custom server-side store). Laravel for Rust's default stateless `cookie` session driver is rejected with `ImpersonateError::UnsupportedSessionDriver` because saved cookies cannot be revoked on `leave()`.
+
+By default, `ImpersonateServiceProvider` uses an atomic `InMemoryGrantStore` for single-use restoration grants. For multi-node deployments, implement `laravel_rust_impersonate::GrantStore` backed by Redis or your database and register it with `.with_grant_store(Arc::new(store))`.
 
 ## Redirect targets and validation
 
 Both `take_redirect_to` and `leave_redirect_to` accept:
 
 - A relative path starting with a single `/` (for example `"/"` or `"/dashboard?tab=overview"`).
-- The literal keyword `"back"` to redirect to the previous same-origin page via `Redirect::back()`.
+- The literal keyword `"back"` to redirect to the previous same-origin page (validating both `Referer` and `_previous.url` against `app.url`, falling back to `"/"`).
 - A route name registered in `NamedRouteTable`.
 
 To prevent open redirects and header injection, `parse_redirect_target` rejects empty strings, ASCII control characters (`\r`, `\n`, `\0`), protocol-relative paths (`//evil.example`), backslashes, and unconfigured external URLs (`https://evil.example`, `javascript:...`) with `ImpersonateError::InvalidRedirectTarget`.

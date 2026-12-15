@@ -1,51 +1,58 @@
 // Ported from lab404/laravel-impersonate 1.7.8 (MIT).
 
-//! In-memory reference implementations of [`SessionStore`], [`CookieStore`], [`AuthGuards`],
-//! [`EventSink`], and [`RouteResolver`] for framework-free usage and testing.
+//! Reference in-memory implementations of [`SessionStore`], [`CookieStore`], [`AuthGuards`],
+//! [`GrantStore`], [`EventSink`], and [`RouteResolver`] for unit tests, conformance tests,
+//! and custom frameworks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
 
+use crate::cookie::is_authorized_remember_cookie_name;
 use crate::error::ImpersonateError;
 use crate::events::{LeaveImpersonation, TakeImpersonation};
-use crate::traits::{AuthGuards, CookieStore, EventSink, Impersonatable, RouteResolver, SessionStore};
+use crate::traits::{
+    AuthGuards, CookieStore, EventSink, GrantStore, Impersonatable, RestorationGrant, RouteResolver,
+    SessionStore,
+};
 
-/// In-memory session store tracking session ID regeneration and JSON attributes.
+/// In-memory [`SessionStore`] with deterministic session-ID rotation and optional failure injection.
 #[derive(Debug, Clone)]
 pub struct InMemorySession {
     id: String,
-    generation: u64,
+    regen_counter: u64,
     data: BTreeMap<String, Value>,
+    fail_next_regenerate: bool,
 }
 
 impl Default for InMemorySession {
     fn default() -> Self {
-        Self::new("session-0")
+        Self::new("sid-0")
     }
 }
 
 impl InMemorySession {
-    /// Creates a new in-memory session with the given initial session ID.
+    /// Creates a new session with the given initial ID.
     #[must_use]
     pub fn new(initial_id: impl Into<String>) -> Self {
         Self {
             id: initial_id.into(),
-            generation: 0,
+            regen_counter: 0,
             data: BTreeMap::new(),
+            fail_next_regenerate: false,
         }
     }
 
-    /// Returns how many times [`SessionStore::regenerate`] has been called.
-    #[must_use]
-    pub const fn regeneration_count(&self) -> u64 {
-        self.generation
+    /// Configures the next [`SessionStore::regenerate`] call to fail with [`ImpersonateError::Storage`].
+    pub fn fail_next_regenerate(&mut self) {
+        self.fail_next_regenerate = true;
     }
 
-    /// Returns a reference to the raw session attribute map.
+    /// Returns the number of times [`SessionStore::regenerate`] succeeded.
     #[must_use]
-    pub const fn attributes(&self) -> &BTreeMap<String, Value> {
-        &self.data
+    pub const fn regeneration_count(&self) -> u64 {
+        self.regen_counter
     }
 }
 
@@ -55,8 +62,12 @@ impl SessionStore for InMemorySession {
     }
 
     fn regenerate(&mut self) -> Result<(), ImpersonateError> {
-        self.generation = self.generation.saturating_add(1);
-        self.id = format!("session-{}", self.generation);
+        if self.fail_next_regenerate {
+            self.fail_next_regenerate = false;
+            return Err(ImpersonateError::storage("session_regenerate"));
+        }
+        self.regen_counter += 1;
+        self.id = format!("sid-regen-{}", self.regen_counter);
         Ok(())
     }
 
@@ -77,7 +88,51 @@ impl SessionStore for InMemorySession {
     }
 }
 
-/// In-memory cookie jar capturing incoming request cookies, queued response cookies, and removals.
+/// Thread-safe in-memory [`GrantStore`] supporting atomic single-use grant consumption.
+#[derive(Debug, Default)]
+pub struct InMemoryGrantStore {
+    grants: Mutex<HashMap<String, RestorationGrant>>,
+}
+
+impl InMemoryGrantStore {
+    /// Creates an empty in-memory grant store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the number of currently active (unconsumed, unrevoked) grants.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.grants.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
+    /// Returns `true` if no active grants are stored.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl GrantStore for InMemoryGrantStore {
+    fn insert(&self, grant: RestorationGrant) -> Result<(), ImpersonateError> {
+        let mut guard = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.insert(grant.grant_id.clone(), grant);
+        Ok(())
+    }
+
+    fn consume(&self, grant_id: &str) -> Result<Option<RestorationGrant>, ImpersonateError> {
+        let mut guard = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(guard.remove(grant_id))
+    }
+
+    fn revoke(&self, grant_id: &str) {
+        let mut guard = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.remove(grant_id);
+    }
+}
+
+/// In-memory [`CookieStore`] tracking incoming request cookies, queued cookies, and deletions.
 #[derive(Debug, Default, Clone)]
 pub struct InMemoryCookies {
     request: Vec<(String, String)>,
@@ -86,17 +141,22 @@ pub struct InMemoryCookies {
 }
 
 impl InMemoryCookies {
-    /// Creates an empty in-memory cookie store.
+    /// Creates an empty cookie store.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Adds an incoming request cookie.
+    /// Adds an incoming request cookie (builder style).
     #[must_use]
     pub fn with_request_cookie(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.request.push((name.into(), value.into()));
         self
+    }
+
+    /// Adds an incoming request cookie.
+    pub fn set_request_cookie(&mut self, name: impl Into<String>, value: impl Into<String>) {
+        self.request.push((name.into(), value.into()));
     }
 
     /// Returns cookies queued for the outgoing response.
@@ -105,16 +165,21 @@ impl InMemoryCookies {
         &self.queued
     }
 
-    /// Returns cookie names queued for deletion.
+    /// Returns cookie names scheduled for deletion on the outgoing response.
     #[must_use]
     pub fn forgotten_cookies(&self) -> &[String] {
         &self.forgotten
     }
 
-    /// Clears queued response cookies (for multi-request test simulations).
-    pub fn clear_queued(&mut self) {
+    /// Clears queued/forgotten outgoing response cookies (e.g. between simulated HTTP requests).
+    pub fn clear_outgoing(&mut self) {
         self.queued.clear();
         self.forgotten.clear();
+    }
+
+    /// Clears queued outgoing response cookies.
+    pub fn clear_queued(&mut self) {
+        self.queued.clear();
     }
 }
 
@@ -124,19 +189,34 @@ impl CookieStore for InMemoryCookies {
     }
 
     fn queue_cookie(&mut self, name: String, value: String) {
-        self.queued.retain(|(k, _)| k != &name);
         self.queued.push((name, value));
     }
 
     fn forget_cookie(&mut self, name: &str) {
-        self.queued.retain(|(k, _)| k != name);
-        if !self.forgotten.iter().any(|k| k == name) {
-            self.forgotten.push(name.to_owned());
-        }
+        self.forgotten.push(name.to_owned());
     }
 }
 
-/// Configuration state of a guard inside [`InMemoryAuth`].
+/// Standard auth events recorded by [`InMemoryAuth`] when non-quiet login/logout occurs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StandardAuthEvent {
+    /// Standard (non-quiet) login fired.
+    Login {
+        /// Guard name.
+        guard: String,
+        /// Authenticated user ID.
+        user_id: String,
+    },
+    /// Standard (non-quiet) logout fired.
+    Logout {
+        /// Guard name.
+        guard: String,
+        /// Previously authenticated user ID, if any.
+        user_id: Option<String>,
+    },
+}
+
 #[derive(Debug, Clone)]
 enum GuardEntry<U> {
     Valid { users: BTreeMap<String, U> },
@@ -144,38 +224,18 @@ enum GuardEntry<U> {
     InvalidProvider,
 }
 
-/// In-memory multi-guard authentication registry matching Laravel's session guards,
-/// including `login_<guard>` and `password_hash_<guard>` session keys.
+/// In-memory multi-guard [`AuthGuards`] implementation modeling Laravel's session guards,
+/// `password_hash_<guard>` session keys, and quiet vs standard login/logout events.
 #[derive(Debug, Clone)]
-pub struct InMemoryAuth<U: Impersonatable> {
+pub struct InMemoryAuth<U> {
     default_guard: String,
     guard_order: Vec<String>,
     guards: BTreeMap<String, GuardEntry<U>>,
     standard_events: Vec<StandardAuthEvent>,
 }
 
-/// Standard `Login`/`Logout` event recorded by [`InMemoryAuth`] when non-quiet auth methods run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum StandardAuthEvent {
-    /// Standard (non-quiet) login event.
-    Login {
-        /// Guard name.
-        guard: String,
-        /// Authenticated user ID.
-        user_id: String,
-    },
-    /// Standard (non-quiet) logout event.
-    Logout {
-        /// Guard name.
-        guard: String,
-        /// Logged-out user ID, if any.
-        user_id: Option<String>,
-    },
-}
-
 impl<U: Impersonatable> InMemoryAuth<U> {
-    /// Creates an empty in-memory auth registry with the given default guard name.
+    /// Creates an auth store with the given default guard name (e.g. `"web"`).
     #[must_use]
     pub fn new(default_guard: impl Into<String>) -> Self {
         Self {
@@ -187,42 +247,51 @@ impl<U: Impersonatable> InMemoryAuth<U> {
     }
 
     /// Registers a valid guard populated with `users`.
-    pub fn add_guard(&mut self, name: impl Into<String>, users: impl IntoIterator<Item = U>) {
-        let name = name.into();
-        if !self.guard_order.contains(&name) {
-            self.guard_order.push(name.clone());
+    pub fn add_guard<I>(&mut self, guard: impl Into<String>, users: I)
+    where
+        I: IntoIterator<Item = U>,
+    {
+        let guard = guard.into();
+        if !self.guard_order.contains(&guard) {
+            self.guard_order.push(guard.clone());
         }
-        let mut map = BTreeMap::new();
-        for u in users {
-            map.insert(u.impersonate_id(), u);
-        }
-        self.guards.insert(name, GuardEntry::Valid { users: map });
+        let map = users
+            .into_iter()
+            .map(|u| (u.impersonate_id(), u))
+            .collect::<BTreeMap<_, _>>();
+        self.guards.insert(guard, GuardEntry::Valid { users: map });
     }
 
-    /// Registers a guard without a provider (triggers [`ImpersonateError::MissingUserProvider`]).
-    pub fn add_guard_without_provider(&mut self, name: impl Into<String>) {
-        let name = name.into();
-        self.guards.insert(name, GuardEntry::MissingProvider);
-    }
-
-    /// Registers a guard with an invalid provider (triggers [`ImpersonateError::InvalidUserProvider`]).
-    pub fn add_guard_with_invalid_provider(&mut self, name: impl Into<String>) {
-        let name = name.into();
-        self.guards.insert(name, GuardEntry::InvalidProvider);
-    }
-
-    /// Replaces or updates a user record in a registered guard (for credential-change tests).
+    /// Inserts or replaces a user in an already-registered valid guard.
     pub fn upsert_user(&mut self, guard: &str, user: U) {
         if let Some(GuardEntry::Valid { users }) = self.guards.get_mut(guard) {
             users.insert(user.impersonate_id(), user);
         }
     }
 
-    /// Removes a user record from a registered guard (for deleted-impersonator tests).
+    /// Removes a user from a valid guard (simulating account deletion).
     pub fn remove_user(&mut self, guard: &str, id: &str) {
         if let Some(GuardEntry::Valid { users }) = self.guards.get_mut(guard) {
             users.remove(id);
         }
+    }
+
+    /// Registers a guard whose provider configuration is missing (`MissingUserProvider`).
+    pub fn add_guard_without_provider(&mut self, guard: impl Into<String>) {
+        let guard = guard.into();
+        if !self.guard_order.contains(&guard) {
+            self.guard_order.push(guard.clone());
+        }
+        self.guards.insert(guard, GuardEntry::MissingProvider);
+    }
+
+    /// Registers a guard whose provider driver is invalid (`InvalidUserProvider`).
+    pub fn add_guard_with_invalid_provider(&mut self, guard: impl Into<String>) {
+        let guard = guard.into();
+        if !self.guard_order.contains(&guard) {
+            self.guard_order.push(guard.clone());
+        }
+        self.guards.insert(guard, GuardEntry::InvalidProvider);
     }
 
     /// Session key storing the logged-in user ID for `guard`.
@@ -231,8 +300,8 @@ impl<U: Impersonatable> InMemoryAuth<U> {
         format!("login_{guard}")
     }
 
-    /// Session key storing the authenticated user's password hash for `guard`
-    /// (matching Laravel's `AuthenticateSession` key `password_hash_<guard>`).
+    /// Session key storing the logged-in user's password hash for `guard`
+    /// (Laravel's `password_hash_<guard>`).
     #[must_use]
     pub fn password_hash_session_key(guard: &str) -> String {
         format!("password_hash_{guard}")
@@ -242,7 +311,7 @@ impl<U: Impersonatable> InMemoryAuth<U> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the guard or user does not exist, or session regeneration fails.
+    /// Returns an error if the guard or user does not exist or session regeneration fails.
     pub fn standard_login(
         &mut self,
         guard: &str,
@@ -352,6 +421,9 @@ impl<U: Impersonatable> AuthGuards<U> for InMemoryAuth<U> {
         session: &mut dyn SessionStore,
     ) -> Result<(), ImpersonateError> {
         self.validate_guard_provider(guard)?;
+        // Regenerate BEFORE writing auth keys so a failed rotation never leaves
+        // a newly authenticated identity stored under the old session ID.
+        session.regenerate()?;
         session.put(
             &Self::login_session_key(guard),
             Value::String(user.impersonate_id()),
@@ -361,7 +433,7 @@ impl<U: Impersonatable> AuthGuards<U> for InMemoryAuth<U> {
             Some(hash) => session.put(&pw_key, Value::String(hash.to_owned())),
             None => session.forget(&pw_key),
         }
-        session.regenerate()
+        Ok(())
     }
 
     fn quiet_logout(
@@ -373,12 +445,33 @@ impl<U: Impersonatable> AuthGuards<U> for InMemoryAuth<U> {
         self.validate_guard_provider(guard)?;
         session.forget(&Self::login_session_key(guard));
         session.forget(&Self::password_hash_session_key(guard));
+        let prefix = format!("remember_{guard}");
         for (name, _) in cookies.request_cookies() {
-            if name.starts_with(&format!("remember_{guard}")) {
+            if is_authorized_remember_cookie_name(&name, &prefix) {
                 cookies.forget_cookie(&name);
             }
         }
         Ok(())
+    }
+
+    fn force_invalidate_auth(&mut self, session: &mut dyn SessionStore, cookies: &mut dyn CookieStore) {
+        for guard in &self.guard_order {
+            session.forget(&Self::login_session_key(guard));
+            session.forget(&Self::password_hash_session_key(guard));
+            let prefix = format!("remember_{guard}");
+            for (name, _) in cookies.request_cookies() {
+                if is_authorized_remember_cookie_name(&name, &prefix) {
+                    cookies.forget_cookie(&name);
+                }
+            }
+        }
+        // Also strip any stray login_* / password_hash_* keys that might not correspond to a
+        // currently registered guard.
+        for key in session.keys() {
+            if key.starts_with("login_") || key.starts_with("password_hash_") {
+                session.forget(&key);
+            }
+        }
     }
 }
 
@@ -433,24 +526,29 @@ impl<U> EventSink<U> for VecEventSink<U> {
     }
 }
 
-/// Simple map-backed [`RouteResolver`] for named routes.
+/// In-memory [`RouteResolver`] backed by a map of route names to URLs/paths.
 #[derive(Debug, Default, Clone)]
 pub struct MapRouteResolver {
     routes: BTreeMap<String, String>,
 }
 
 impl MapRouteResolver {
-    /// Creates an empty route resolver.
+    /// Creates an empty route table.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Registers a named route mapping to `url`.
+    /// Registers a named route (builder style).
     #[must_use]
-    pub fn with_route(mut self, name: impl Into<String>, url: impl Into<String>) -> Self {
-        self.routes.insert(name.into(), url.into());
+    pub fn with_route(mut self, name: impl Into<String>, target: impl Into<String>) -> Self {
+        self.routes.insert(name.into(), target.into());
         self
+    }
+
+    /// Registers a named route.
+    pub fn add(&mut self, name: impl Into<String>, target: impl Into<String>) {
+        self.routes.insert(name.into(), target.into());
     }
 }
 

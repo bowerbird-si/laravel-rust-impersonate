@@ -20,6 +20,7 @@ laravel-rust-impersonate-core = { version = "0.1.0", path = "../laravel-rust-imp
 serde.workspace = true
 serde_json.workspace = true
 subtle.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

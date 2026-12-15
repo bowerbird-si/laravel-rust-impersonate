@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use laravel_rust_impersonate_core::memory::{
-    InMemoryAuth, InMemoryCookies, InMemorySession, MapRouteResolver, RecordedEvent,
+    InMemoryAuth, InMemoryCookies, InMemorySession, MapRouteResolver, RecordedEvent, VecEventSink,
 };
 use laravel_rust_impersonate_core::traits::{AuthGuards, Impersonatable, NoRoutes, SessionStore};
 use laravel_rust_impersonate_core::{
@@ -257,12 +257,16 @@ fn find_user_by_id_matches_php_fixtures() {
         "case `find-user-invalid-provider` message"
     );
 
-    let _not_found_case = find_case(&doc, "find-user-not-found");
-    let err = mgr.find_user_by_id(&auth, "999", Some("web")).unwrap_err();
+    let not_found_case = find_case(&doc, "find-user-not-found");
+    let target_id = not_found_case["input"]["id"].as_u64().unwrap().to_string();
+    let target_guard = not_found_case["input"]["guard"].as_str().unwrap();
+    let res = mgr.find_user_by_id(&auth, &target_id, Some(target_guard));
+    assert_eq!(res.is_ok(), not_found_case["expected"]["ok"].as_bool().unwrap());
+    assert_eq!(not_found_case["expected"]["error"].as_str(), Some("UserNotFound"));
     assert_eq!(
-        err,
+        res.unwrap_err(),
         ImpersonateError::UserNotFound {
-            guard: "web".to_owned()
+            guard: target_guard.to_owned()
         },
         "case `find-user-not-found`"
     );
@@ -989,5 +993,72 @@ fn model_trait_and_helpers_match_php_fixtures() {
     assert_eq!(
         mgr.allow_protected_access(&session),
         block_case["expected"]["next_called"].as_bool().unwrap()
+    );
+}
+
+#[test]
+fn model_trait_lifecycle_matches_php_fixtures() {
+    let doc = fixture_json("model-and-helpers.json");
+    let case = find_case(&doc, "trait-lifecycle-and-hooks");
+    let exp = &case["expected"];
+
+    let mgr = ImpersonateManager::new();
+    let mut auth = make_auth();
+    let mut session = InMemorySession::default();
+    let mut cookies = InMemoryCookies::new();
+    let mut events = VecEventSink::new();
+
+    let admin = auth.standard_login("web", "1", &mut session).unwrap();
+    let member = auth.find_user_by_id("web", "2").unwrap();
+    let protected = auth.find_user_by_id("web", "3").unwrap();
+
+    assert_eq!(
+        admin.can_impersonate(),
+        exp["admin_can_impersonate"].as_bool().unwrap()
+    );
+    assert_eq!(
+        member.can_impersonate(),
+        exp["member_can_impersonate"].as_bool().unwrap()
+    );
+    assert_eq!(
+        member.can_be_impersonated(),
+        exp["member_can_be_impersonated"].as_bool().unwrap()
+    );
+    assert_eq!(
+        protected.can_be_impersonated(),
+        exp["protected_can_be_impersonated"].as_bool().unwrap()
+    );
+    assert_eq!(
+        admin.is_impersonated(&mgr, &session),
+        exp["before_is_impersonated"].as_bool().unwrap()
+    );
+    assert!(exp["leave_when_not_impersonated"].is_null());
+    assert_eq!(
+        admin
+            .leave_impersonation(&mgr, &mut auth, &mut session, &mut cookies, &mut events)
+            .unwrap(),
+        None
+    );
+
+    let imp_res = admin.impersonate(
+        &member,
+        None,
+        &mgr,
+        &mut auth,
+        &mut session,
+        &mut cookies,
+        &mut events,
+    );
+    assert_eq!(imp_res.is_ok(), exp["impersonate_ok"].as_bool().unwrap());
+    assert_eq!(
+        member.is_impersonated(&mgr, &session),
+        exp["during_is_impersonated"].as_bool().unwrap()
+    );
+
+    let leave_res = member.leave_impersonation(&mgr, &mut auth, &mut session, &mut cookies, &mut events);
+    assert_eq!(leave_res.unwrap().is_some(), exp["leave_ok"].as_bool().unwrap());
+    assert_eq!(
+        admin.is_impersonated(&mgr, &session),
+        exp["after_is_impersonated"].as_bool().unwrap()
     );
 }

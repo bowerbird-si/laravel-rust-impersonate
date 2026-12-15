@@ -1,9 +1,13 @@
 // Ported from lab404/laravel-impersonate 1.7.8 (MIT).
 
-//! Remember-me cookie matching, parsing, and session serialization.
+//! Remember-me cookie matching, bounded parsing, and session serialization.
+
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::error::ImpersonateError;
 
 /// Default cookie name prefix preserved across take/leave
 /// (PHP `ImpersonateManager::REMEMBER_PREFIX`).
@@ -15,14 +19,31 @@ pub const MAX_COOKIE_NAME_LEN: usize = 256;
 /// Maximum accepted remember-me cookie value length in bytes.
 pub const MAX_COOKIE_VALUE_LEN: usize = 4096;
 
+/// Maximum total `Cookie` header bytes scanned by [`parse_cookie_header`].
+pub const MAX_COOKIE_HEADER_BYTES: usize = 32 * 1024;
+
+/// Maximum number of cookie pairs parsed by [`parse_cookie_header`].
+pub const MAX_COOKIE_COUNT: usize = 128;
+
 /// Saved remember-me cookie stored in the session during impersonation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// [`fmt::Debug`] always redacts `value` so recaller tokens cannot leak into logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RememberCookieRecord {
     /// Exact cookie name (e.g. `"remember_web_59ba36..."` or `"remember_web"`).
     pub name: String,
     /// Cookie value preserved for restoration on `leave`.
     pub value: String,
+}
+
+impl fmt::Debug for RememberCookieRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RememberCookieRecord")
+            .field("name", &self.name)
+            .field("value", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl RememberCookieRecord {
@@ -60,46 +81,136 @@ impl RememberCookieRecord {
         let val = arr[1].as_str()?;
         Self::new(name, val)
     }
+
+    /// Deserializes from a session JSON value (`[name, value]`) and verifies that the stored
+    /// cookie name is authorized under `prefix` (exact match or `{prefix}_*`).
+    #[must_use]
+    pub fn from_session_value_for_prefix(value: &Value, prefix: &str) -> Option<Self> {
+        let record = Self::from_session_value(value)?;
+        if !is_authorized_remember_cookie_name(&record.name, prefix) {
+            return None;
+        }
+        Some(record)
+    }
 }
 
-/// Finds the first valid cookie matching `prefix` (matching upstream `strpos($name, $prefix) !== false`
-/// while requiring valid RFC 6265 cookie token syntax and non-empty bounded values).
+/// Returns `true` when `name` is a valid cookie token that matches `prefix` exactly
+/// (e.g. `"remember_web"`) or as a Laravel recaller hash suffix (`"{prefix}_..."`).
+///
+/// Arbitrary substring matches (such as `"foo_remember_web"`) are rejected so unrelated
+/// application cookies cannot shadow or masquerade as the guard's recaller cookie.
 #[must_use]
-pub fn find_remember_cookie(cookies: &[(String, String)], prefix: &str) -> Option<RememberCookieRecord> {
-    if prefix.is_empty() || !is_valid_cookie_name(prefix) {
-        return None;
+pub fn is_authorized_remember_cookie_name(name: &str, prefix: &str) -> bool {
+    if prefix.is_empty() || !is_valid_cookie_name(prefix) || !is_valid_cookie_name(name) {
+        return false;
     }
+    if name == prefix {
+        return true;
+    }
+    name.strip_prefix(prefix)
+        .is_some_and(|rest| rest.starts_with('_') && rest.len() > 1)
+}
 
-    for (name, value) in cookies {
-        if name.contains(prefix)
-            && let Some(record) = RememberCookieRecord::new(name.clone(), value.clone())
-        {
-            return Some(record);
+/// Returns all unique cookie names in `cookies` that match `prefix` (exact or `{prefix}_*`).
+#[must_use]
+pub fn matching_remember_cookie_names(cookies: &[(String, String)], prefix: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for (name, _) in cookies {
+        if is_authorized_remember_cookie_name(name, prefix) && !names.iter().any(|n| n == name) {
+            names.push(name.clone());
         }
     }
-    None
+    names
 }
 
-/// Parses a raw HTTP `Cookie` header (`"a=1; b=2"`) into `(name, value)` pairs,
-/// skipping malformed entries without panicking.
+/// Strictly selects the single authorized remember-me cookie matching `prefix`.
+///
+/// - Rejects ambiguous inputs when more than one cookie entry matches `prefix`.
+/// - Rejects matching cookies whose values fail [`is_valid_cookie_value`].
+/// - Never matches unrelated cookies that merely contain `prefix` as a substring.
+///
+/// # Errors
+///
+/// Returns [`ImpersonateError::InvalidSessionState`] when multiple matching recaller cookies
+/// are present or a matching cookie has an invalid value.
+pub fn find_remember_cookie_strict(
+    cookies: &[(String, String)],
+    prefix: &str,
+) -> Result<Option<RememberCookieRecord>, ImpersonateError> {
+    if prefix.is_empty() || !is_valid_cookie_name(prefix) {
+        return Ok(None);
+    }
+
+    let mut matched: Option<RememberCookieRecord> = None;
+    for (name, value) in cookies {
+        if !is_authorized_remember_cookie_name(name, prefix) {
+            continue;
+        }
+        if matched.is_some() {
+            return Err(ImpersonateError::InvalidSessionState {
+                reason: "ambiguous remember cookie",
+            });
+        }
+        let Some(record) = RememberCookieRecord::new(name.clone(), value.clone()) else {
+            return Err(ImpersonateError::InvalidSessionState {
+                reason: "invalid remember cookie value",
+            });
+        };
+        matched = Some(record);
+    }
+    Ok(matched)
+}
+
+/// Finds the single valid cookie matching `prefix` (exact match or `{prefix}_*`), returning
+/// `None` if no matching cookie exists, if the value is invalid, or if multiple cookies match.
+#[must_use]
+pub fn find_remember_cookie(cookies: &[(String, String)], prefix: &str) -> Option<RememberCookieRecord> {
+    find_remember_cookie_strict(cookies, prefix).ok().flatten()
+}
+
+/// Parses a raw HTTP `Cookie` header (`"a=1; b=2"`) into `(name, value)` pairs in a single
+/// bounded pass, skipping malformed entries without panicking.
+///
+/// Only ASCII spaces (`' '`) and horizontal tabs (`'\t'`) are trimmed around separators;
+/// control characters such as `\r`, `\n`, and `\0` are never silently stripped and cause
+/// the affected entry to be rejected. Scanning stops once [`MAX_COOKIE_HEADER_BYTES`] or
+/// [`MAX_COOKIE_COUNT`] is reached.
 #[must_use]
 pub fn parse_cookie_header(header: &str) -> Vec<(String, String)> {
+    let bounded = if header.len() > MAX_COOKIE_HEADER_BYTES {
+        let mut end = MAX_COOKIE_HEADER_BYTES;
+        while end > 0 && !header.is_char_boundary(end) {
+            end -= 1;
+        }
+        &header[..end]
+    } else {
+        header
+    };
+
     let mut out = Vec::new();
-    for pair in header.split(';') {
-        let trimmed = pair.trim();
+    for pair in bounded.split(';') {
+        if out.len() >= MAX_COOKIE_COUNT {
+            break;
+        }
+        let trimmed = trim_ows(pair);
         if trimmed.is_empty() {
             continue;
         }
         let Some((raw_name, raw_val)) = trimmed.split_once('=') else {
             continue;
         };
-        let name = raw_name.trim();
-        let val = raw_val.trim();
+        let name = trim_ows(raw_name);
+        let val = trim_ows(raw_val);
         if is_valid_cookie_name(name) && is_valid_cookie_value(val) {
             out.push((name.to_owned(), val.to_owned()));
         }
     }
     out
+}
+
+/// Trims RFC 9110 optional whitespace (SP / HTAB) only, never control characters.
+fn trim_ows(s: &str) -> &str {
+    s.trim_matches(|c| c == ' ' || c == '\t')
 }
 
 /// Validates RFC 6265 token characters for cookie names and enforces [`MAX_COOKIE_NAME_LEN`].

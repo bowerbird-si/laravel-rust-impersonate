@@ -6,8 +6,10 @@ use thiserror::Error;
 
 /// Errors returned by [`crate::ImpersonateManager`] and helper routines.
 ///
-/// Messages intentionally avoid leaking password hashes, remember tokens,
-/// session identifiers, or raw cookie values.
+/// Every variant carries only static text and guard/field identifiers; arbitrary provider,
+/// database, session, or listener error strings are never embedded so credentials, password
+/// hashes, remember tokens, session IDs, and cookie values cannot leak through `Display` or
+/// `Debug`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ImpersonateError {
@@ -63,11 +65,11 @@ pub enum ImpersonateError {
     #[error("Target user cannot be impersonated")]
     CannotBeImpersonated,
 
-    /// Impersonation session metadata is missing, malformed, or tampered with.
+    /// Impersonation session metadata or restoration grant is missing, malformed, or tampered with.
     #[error("Invalid impersonation session state: {reason}")]
     InvalidSessionState {
         /// Static description of what failed validation.
-        reason: String,
+        reason: &'static str,
     },
 
     /// The impersonator's credentials (password hash) changed while impersonating.
@@ -78,24 +80,45 @@ pub enum ImpersonateError {
     #[error("Invalid redirect target: {reason}")]
     InvalidRedirectTarget {
         /// Static reason why the redirect was rejected.
-        reason: String,
+        reason: &'static str,
     },
 
     /// Configuration failed validation.
     #[error("Invalid configuration for `{field}`: {reason}")]
     InvalidConfiguration {
         /// Name of the configuration field.
-        field: String,
-        /// Why the value was rejected.
-        reason: String,
+        field: &'static str,
+        /// Static reason why the value was rejected.
+        reason: &'static str,
     },
 
-    /// Underlying session, guard, or user provider storage failed.
-    #[error("Impersonation storage failure: {0}")]
-    Storage(String),
+    /// The configured session driver cannot revoke old sessions on rotation (e.g. cookie driver).
+    #[error(
+        "Impersonation requires a server-side session driver; the cookie session driver is not supported"
+    )]
+    UnsupportedSessionDriver,
+
+    /// The supplied user provider does not match the session guard configured for impersonation.
+    #[error("User provider does not match the session guard configured for impersonation")]
+    ProviderMismatch,
+
+    /// Underlying session, guard, grant store, crypt, event, or user provider operation failed.
+    ///
+    /// Carries only a static operation category, never dynamic backend error text.
+    #[error("Impersonation storage failure during {operation}")]
+    Storage {
+        /// Static category describing the operation that failed.
+        operation: &'static str,
+    },
 }
 
 impl ImpersonateError {
+    /// Creates a [`Self::Storage`] error carrying a static operation category.
+    #[must_use]
+    pub const fn storage(operation: &'static str) -> Self {
+        Self::Storage { operation }
+    }
+
     /// Suggested HTTP status code for this error.
     #[must_use]
     pub const fn http_status(&self) -> u16 {
@@ -114,7 +137,9 @@ impl ImpersonateError {
             | Self::InvalidUserProvider { .. }
             | Self::InvalidRedirectTarget { .. }
             | Self::InvalidConfiguration { .. }
-            | Self::Storage(_) => 500,
+            | Self::UnsupportedSessionDriver
+            | Self::ProviderMismatch
+            | Self::Storage { .. } => 500,
         }
     }
 }
