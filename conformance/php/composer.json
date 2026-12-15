@@ -1,0 +1,13 @@
+{
+    "name": "bowerbird-si/laravel-rust-impersonate-conformance",
+    "description": "The PHP oracle for laravel-rust-impersonate's conformance fixtures.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.4",
+        "lab404/laravel-impersonate": "1.7.8"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

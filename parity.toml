@@ -1,0 +1,41 @@
+# The PHP parity contract for this port. Format: the kit's parity/README.md.
+# Validate with `scripts/kit parity validate`; the README's parity table is generated from it.
+schema = 1
+
+[upstream]
+package = "lab404/laravel-impersonate"
+version = "1.7.8"
+commit = "0008a39da8914cc946b6a5ed211230708ee736b3"     # the full commit SHA of that release
+license = "MIT"
+url = "https://github.com/404labfr/laravel-impersonate"
+
+[environment]
+# The normative PHP environment, pinned by digest. Fixtures generated elsewhere are not committed.
+image = "dunglas/frankenphp:1.13.1-php8.5-bookworm@sha256:0e36938ef0ec00d872c1cbadecf3fdcea15e445b9d86e0f2fc8ab07ed17686de"
+php = "8.5"
+
+[environment.packages]
+"lab404/laravel-impersonate" = "1.7.8"
+
+[regenerate]
+setup = "install-php-extensions @composer >/dev/null"
+command = "conformance/generate.sh"
+outputs = ["conformance/fixtures"]
+
+[fixtures]
+count = 0
+source = "self"
+
+[parity]
+level = "partial"
+verified = 2026-12-15
+
+# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
+# A covered ability names specific tests or cases, for example:
+# tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
+# See the php-parity skill.
+[[ability]]
+id = "example"
+upstream = "Replace with the first ability of lab404/laravel-impersonate"
+status = "planned"
+core = true

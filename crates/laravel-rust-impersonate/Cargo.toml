@@ -1,0 +1,20 @@
+[package]
+name = "laravel-rust-impersonate"
+description = "Rust port of lab404/laravel-impersonate: user impersonation with policy hooks, guard switching, events, routes, and protection middleware. Community package, not affiliated with Laravel."
+documentation = "https://docs.rs/laravel-rust-impersonate"
+readme = "README.md"
+keywords = ["laravel", "impersonate", "lab404", "authentication", "auth"]
+categories = ["authentication", "web-programming"]
+include = ["src/**", "examples/**", "README.md", "LICENSE", "NOTICE", "Cargo.toml"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
