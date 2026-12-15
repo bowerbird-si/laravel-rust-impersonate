@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use laravel::auth::{Auth, Authenticatable, UserProvider};
 use laravel::config::session::Driver as SessionDriver;
+use laravel::container;
 use laravel::cookie::Cookie;
 use laravel::crypt;
 use laravel::event;
@@ -23,7 +24,7 @@ use laravel_rust_impersonate_core::traits::RouteResolver;
 use laravel_rust_impersonate_core::{
     GrantStore, Impersonatable, ImpersonateConfig, ImpersonateError, LeaveImpersonation, RedirectTarget,
     RememberCookieRecord, RestorationGrant, TakeImpersonation, generate_grant_id, parse_auth_id,
-    parse_cookie_header, parse_redirect_target,
+    parse_cookie_header, parse_redirect_target, try_parse_cookie_header,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,8 +33,16 @@ use url::Url;
 
 /// Session key used by Laravel for Rust's built-in session guard (`laravel::auth::Auth`).
 const LARAVEL_AUTH_SESSION_KEY: &str = "_auth.web";
-/// Session key storing the authenticated user's ID in Laravel for Rust's session guard.
-const LARAVEL_AUTH_USER_ID_KEY: &str = "_auth.web.id";
+/// Fixed remember-me cookie name consumed by Laravel for Rust's built-in session guard.
+const LARAVEL_REMEMBER_COOKIE_NAME: &str = "remember_web";
+
+/// Matches Laravel for Rust's internal `_auth.web` session record layout (`{ id, fingerprint }`)
+/// so we verify the session holds a complete, decodable auth record BEFORE calling `auth.user()`.
+#[derive(Deserialize)]
+struct LaravelAuthSessionRecord<Id> {
+    id: Id,
+    fingerprint: String,
+}
 
 /// Optional map of named routes resolved by [`LaravelImpersonate::get_take_redirect_to`] and
 /// [`LaravelImpersonate::get_leave_redirect_to`].
@@ -309,32 +318,54 @@ impl LaravelImpersonate {
 
     /// Removes all impersonation keys from `session` and revokes any active restoration grant
     /// (PHP `ImpersonateManager::clear()`).
+    ///
+    /// Prefer [`Self::try_clear`] when using a remote [`GrantStore`] that can report revocation errors.
     pub fn clear(&self, session: &Session) {
-        if let Some(grant_id) = session.get::<String>(&self.grant_id_key()) {
-            self.grant_store.revoke(&grant_id);
-        }
+        let _ = self.try_clear(session);
+    }
+
+    /// Removes all impersonation keys from `session` and revokes any active restoration grant,
+    /// propagating any [`GrantStore::revoke`] error after clearing all session keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImpersonateError::Storage`] if revoking the server-side grant fails.
+    pub fn try_clear(&self, session: &Session) -> Result<(), ImpersonateError> {
+        let grant_id = session.get::<String>(&self.grant_id_key());
         session.forget(&self.config.session_key);
         session.forget(&self.config.session_guard);
         session.forget(&self.config.session_guard_using);
         session.forget(&self.config.remember_cookie_prefix);
         session.forget(&self.credential_binding_key());
         session.forget(&self.grant_id_key());
+        if let Some(gid) = grant_id {
+            self.grant_store.revoke(&gid)?;
+        }
+        Ok(())
     }
 
     /// Clears impersonation keys, revokes any active restoration grant, and forgets any unused
     /// one-shot leave redirect override after a standard (non-impersonation) login
     /// (PHP `Login` event listener).
-    pub fn on_real_login(&self, session: &Session) {
-        self.clear(session);
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImpersonateError::Storage`] if revoking the server-side grant fails.
+    pub fn on_real_login(&self, session: &Session) -> Result<(), ImpersonateError> {
         session.forget(&self.config.leave_redirect_session_key);
+        self.try_clear(session)
     }
 
     /// Clears impersonation keys, revokes any active restoration grant, and forgets any unused
     /// one-shot leave redirect override after a standard (non-impersonation) logout
     /// (PHP `Logout` event listener).
-    pub fn on_real_logout(&self, session: &Session) {
-        self.clear(session);
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImpersonateError::Storage`] if revoking the server-side grant fails.
+    pub fn on_real_logout(&self, session: &Session) -> Result<(), ImpersonateError> {
         session.forget(&self.config.leave_redirect_session_key);
+        self.try_clear(session)
     }
 
     /// Resolves and validates the redirect target after taking impersonation
@@ -451,10 +482,12 @@ impl LaravelImpersonate {
             });
         }
 
-        // Require an existing session-authenticated user (not a request guard or recaller).
-        let session_actor_id = session
-            .get::<Value>(LARAVEL_AUTH_USER_ID_KEY)
-            .filter(|v| !v.is_null())
+        // Require a complete, decodable session-authenticated `_auth.web` record
+        // (`{ id, fingerprint }`) BEFORE calling `auth.user()` so neither a request guard nor a
+        // remember-cookie fallback can establish authentication here.
+        let session_auth = session
+            .get::<LaravelAuthSessionRecord<U::Id>>(LARAVEL_AUTH_SESSION_KEY)
+            .filter(|rec| !rec.fingerprint.is_empty())
             .ok_or(ImpersonateError::Unauthenticated)?;
 
         let guard_actor = auth
@@ -463,9 +496,7 @@ impl LaravelImpersonate {
             .map_err(|_| ImpersonateError::storage("load_user"))?
             .ok_or(ImpersonateError::Unauthenticated)?;
 
-        let guard_actor_id_val = serde_json::to_value(guard_actor.auth_id())
-            .map_err(|_| ImpersonateError::storage("serialize_id"))?;
-        if session_actor_id != guard_actor_id_val {
+        if session_auth.id != guard_actor.auth_id() {
             return Err(ImpersonateError::ActorMismatch);
         }
 
@@ -533,9 +564,8 @@ impl LaravelImpersonate {
             return Err(ImpersonateError::CannotBeImpersonated);
         }
 
-        // Match Laravel's exact remember cookie name (default "remember_web") and reject ambiguity.
-        let saved_remember =
-            select_exact_remember_cookie(request_cookies, &self.config.remember_cookie_prefix)?;
+        // Match Laravel's fixed remember cookie name ("remember_web") and reject ambiguity.
+        let saved_remember = select_exact_remember_cookie(request_cookies, LARAVEL_REMEMBER_COOKIE_NAME)?;
         let encrypted_remember = match &saved_remember {
             Some(record) => Some(encrypt_remember_cookie(record)?),
             None => None,
@@ -548,16 +578,17 @@ impl LaravelImpersonate {
         let sid_before = session.id();
 
         if auth.login(&to).remember(false).await.is_err() {
-            self.fail_closed(session, None);
+            self.fail_closed_with_auth(auth, session, None).await;
             return Err(ImpersonateError::storage("login"));
         }
 
         if session.id() == sid_before && session.regenerate().is_err() {
-            self.fail_closed(session, None);
+            self.fail_closed_with_auth(auth, session, None).await;
             return Err(ImpersonateError::storage("session_regenerate"));
         }
 
         let post_take_sid = session.id();
+        let saved_cookie_name = saved_remember.as_ref().map(|r| r.name.clone());
         let binding = compute_credential_binding(
             &grant_id,
             &current_guard,
@@ -566,6 +597,7 @@ impl LaravelImpersonate {
             &effective_guard,
             &to_id,
             &post_take_sid,
+            saved_cookie_name.as_deref(),
         );
         let grant = RestorationGrant::new(
             grant_id.clone(),
@@ -574,10 +606,11 @@ impl LaravelImpersonate {
             effective_guard.clone(),
             to_id,
             post_take_sid,
+            saved_cookie_name,
             binding.clone(),
         );
         if let Err(err) = self.grant_store.insert(grant) {
-            self.fail_closed(session, Some(&grant_id));
+            self.fail_closed_with_auth(auth, session, Some(&grant_id)).await;
             return Err(err);
         }
 
@@ -595,7 +628,7 @@ impl LaravelImpersonate {
 
         let ev = TakeImpersonation::new(from, to, current_guard, effective_guard);
         if event::dispatch(ev.clone()).await.is_err() {
-            self.fail_closed(session, Some(&grant_id));
+            self.fail_closed_with_auth(auth, session, Some(&grant_id)).await;
             return Err(ImpersonateError::storage("event_dispatch"));
         }
 
@@ -705,11 +738,12 @@ impl LaravelImpersonate {
             });
         };
 
-        // Decrypt and strictly validate any saved remember cookie BEFORE switching identity.
+        // Decrypt and strictly validate any saved remember cookie BEFORE switching identity,
+        // constraining the restored cookie name to Laravel's fixed `remember_web` recaller.
         let saved_remember = if session.exists(&self.config.remember_cookie_prefix) {
             match decrypt_saved_remember_cookie(
                 session.get::<Value>(&self.config.remember_cookie_prefix),
-                &self.config.remember_cookie_prefix,
+                LARAVEL_REMEMBER_COOKIE_NAME,
             ) {
                 Ok(record) => Some(record),
                 Err(err) => {
@@ -721,10 +755,12 @@ impl LaravelImpersonate {
             None
         };
 
-        // 2. Require an active session-authenticated user (never allow remember-cookie recall).
-        let Some(session_target_id) = session
-            .get::<Value>(LARAVEL_AUTH_USER_ID_KEY)
-            .filter(|v| !v.is_null())
+        // 2. Require a complete, decodable session-authenticated `_auth.web` record
+        //    (`{ id, fingerprint }`) BEFORE calling `auth.user()` so remember-cookie recall
+        //    can never execute during `leave()`.
+        let Some(session_target) = session
+            .get::<LaravelAuthSessionRecord<U::Id>>(LARAVEL_AUTH_SESSION_KEY)
+            .filter(|rec| !rec.fingerprint.is_empty())
         else {
             self.fail_closed(session, Some(&grant_id));
             return Err(ImpersonateError::InvalidSessionState {
@@ -739,9 +775,7 @@ impl LaravelImpersonate {
             });
         };
 
-        let impersonated_id_val = serde_json::to_value(impersonated.auth_id())
-            .map_err(|_| ImpersonateError::storage("serialize_id"))?;
-        if session_target_id != impersonated_id_val {
+        if session_target.id != impersonated.auth_id() {
             self.fail_closed(session, Some(&grant_id));
             return Err(ImpersonateError::InvalidSessionState {
                 reason: "active session user does not match guard user",
@@ -784,11 +818,18 @@ impl LaravelImpersonate {
 
         let current_sid = session.id();
         let target_id = impersonated.impersonate_id();
+        let saved_cookie_name = saved_remember.as_ref().map(|r| r.name.as_str());
+        let cookie_name_matches = match (grant.saved_remember_cookie_name.as_deref(), saved_cookie_name) {
+            (Some(expected), Some(actual)) => ct_str_eq(expected, actual),
+            (None, None) => true,
+            _ => false,
+        };
         let grant_context_matches = ct_str_eq(&grant.impersonator_guard, &impersonator_guard)
             && ct_str_eq(&grant.impersonator_id, &impersonator_id_str)
             && ct_str_eq(&grant.target_guard, &target_guard)
             && ct_str_eq(&grant.target_id, &target_id)
-            && ct_str_eq(&grant.post_take_session_id, &current_sid);
+            && ct_str_eq(&grant.post_take_session_id, &current_sid)
+            && cookie_name_matches;
 
         if !grant_context_matches {
             self.fail_closed(session, Some(&grant_id));
@@ -805,6 +846,7 @@ impl LaravelImpersonate {
             &target_guard,
             &target_id,
             &current_sid,
+            saved_cookie_name,
         );
         let session_binding_ok = bool::from(stored_binding.as_bytes().ct_eq(expected_binding.as_bytes()));
         let grant_binding_ok = bool::from(grant.binding.as_bytes().ct_eq(expected_binding.as_bytes()));
@@ -816,11 +858,11 @@ impl LaravelImpersonate {
         // 5. Switch back to the original impersonator and guarantee session rotation.
         let sid_before = current_sid;
         if auth.login(&impersonator).remember(false).await.is_err() {
-            self.fail_closed(session, Some(&grant_id));
+            self.fail_closed_with_auth(auth, session, Some(&grant_id)).await;
             return Err(ImpersonateError::storage("login"));
         }
         if session.id() == sid_before && session.regenerate().is_err() {
-            self.fail_closed(session, Some(&grant_id));
+            self.fail_closed_with_auth(auth, session, Some(&grant_id)).await;
             return Err(ImpersonateError::storage("session_regenerate"));
         }
 
@@ -833,7 +875,7 @@ impl LaravelImpersonate {
 
         let ev = LeaveImpersonation::new(impersonator, Some(impersonated), impersonator_guard, target_guard);
         if event::dispatch(ev.clone()).await.is_err() {
-            self.fail_closed(session, Some(&grant_id));
+            self.fail_closed_with_auth(auth, session, Some(&grant_id)).await;
             return Err(ImpersonateError::storage("event_dispatch"));
         }
 
@@ -896,24 +938,31 @@ impl LaravelImpersonate {
         Ok(checked && self.is_impersonating(session))
     }
 
-    /// Extracts decrypted cookies matching `self.config.remember_cookie_prefix` from a Laravel
-    /// [`Request`] in a single bounded pass, preserving duplicate entries of that cookie name
-    /// so [`Self::take`] rejects ambiguous inputs.
-    #[must_use]
-    pub fn extract_remember_cookies(&self, request: &Request) -> Vec<(String, String)> {
-        let target_name = self.config.remember_cookie_prefix.as_str();
+    /// Extracts decrypted cookies matching Laravel's fixed `remember_web` recaller from a
+    /// [`Request`] in a single bounded pass, failing closed if the `Cookie` header exceeds
+    /// safety limits and preserving duplicate `remember_web` entries so [`Self::take`] rejects
+    /// ambiguous inputs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImpersonateError::InvalidSessionState`] if the incoming `Cookie` header exceeds
+    /// byte or pair count safety limits.
+    pub fn extract_remember_cookies(
+        &self,
+        request: &Request,
+    ) -> Result<Vec<(String, String)>, ImpersonateError> {
         let Some(raw) = request.header("cookie") else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let mut out = Vec::new();
-        for (name, encoded_val) in parse_cookie_header(raw) {
-            if name == target_name {
+        for (name, encoded_val) in try_parse_cookie_header(raw)? {
+            if name == LARAVEL_REMEMBER_COOKIE_NAME {
                 // `EncryptCookies` percent-encodes decrypted cookie values in the Cookie header.
                 let decoded = percent_decode_cookie_value(&encoded_val);
                 out.push((name, decoded));
             }
         }
-        out
+        Ok(out)
     }
 
     /// Extracts decrypted cookies from a Laravel [`Request`] in a single bounded pass.
@@ -958,15 +1007,6 @@ impl LaravelImpersonate {
         Redirect::to("/")
     }
 
-    /// Converts a validated [`RedirectTarget`] into a Laravel [`Redirect`].
-    pub fn redirect_for(target: RedirectTarget) -> Redirect {
-        match target {
-            RedirectTarget::Back => Redirect::back(),
-            RedirectTarget::Location(loc) => Redirect::to(loc),
-            _ => Redirect::to("/"),
-        }
-    }
-
     /// Applies an optional [`CookieMutation`] to a [`Redirect`] response.
     pub fn apply_cookie_mutation(redirect: Redirect, mutation: Option<CookieMutation>) -> Redirect {
         match mutation {
@@ -989,10 +1029,30 @@ impl LaravelImpersonate {
 
     fn fail_closed(&self, session: &Session, extra_grant_id: Option<&str>) {
         if let Some(gid) = extra_grant_id {
-            self.grant_store.revoke(gid);
+            let _ = self.grant_store.revoke(gid);
         }
         session.forget(LARAVEL_AUTH_SESSION_KEY);
-        self.clear(session);
+        let _ = self.try_clear(session);
+        session.forget(&self.config.leave_redirect_session_key);
+        if session.invalidate().is_err() {
+            session.flush();
+        }
+    }
+
+    /// Fail-closed teardown after `auth.login(...)` has already populated `Auth<U>`'s in-request
+    /// user cache: clears the session, revokes the grant, AND calls `auth.logout()` so later
+    /// middleware or code in the same request cannot observe the cached switched/restored user.
+    async fn fail_closed_with_auth<U: Authenticatable>(
+        &self,
+        auth: &Auth<U>,
+        session: &Session,
+        extra_grant_id: Option<&str>,
+    ) {
+        self.fail_closed(session, extra_grant_id);
+        let _ = auth.logout().await;
+        // Re-ensure no auth or impersonation attributes remain even if `auth.logout()` returned Err.
+        session.forget(LARAVEL_AUTH_SESSION_KEY);
+        let _ = self.try_clear(session);
         session.forget(&self.config.leave_redirect_session_key);
         if session.invalidate().is_err() {
             session.flush();
@@ -1006,7 +1066,7 @@ pub fn into_laravel_error(err: ImpersonateError) -> laravel::Error {
     laravel::Error::new(err.http_status(), err)
 }
 
-/// Top-level helper equivalent to PHP `can_impersonate()` using default configuration.
+/// Top-level helper equivalent to PHP `can_impersonate()`.
 ///
 /// # Errors
 ///
@@ -1018,7 +1078,7 @@ where
     LaravelImpersonate::new().can_impersonate(auth).await
 }
 
-/// Top-level helper equivalent to PHP `can_be_impersonated($user)` using default configuration.
+/// Top-level helper equivalent to PHP `can_be_impersonated($user)`.
 ///
 /// # Errors
 ///
@@ -1031,35 +1091,56 @@ where
 }
 
 /// Top-level helper checking whether `session` has an active impersonation key
-/// (using default configuration).
+/// (using default configuration; for custom session keys, resolve [`LaravelImpersonate`]
+/// from the container and call [`LaravelImpersonate::is_impersonating`]).
 #[must_use]
 pub fn is_impersonating(session: &Session) -> bool {
     LaravelImpersonate::new().is_impersonating(session)
 }
 
 /// Top-level helper equivalent to PHP `is_impersonating()` checking both authentication and
-/// impersonation session state (using default configuration).
+/// impersonation session state using the registered [`LaravelImpersonate`] service.
 ///
 /// # Errors
 ///
-/// Propagates [`ImpersonateError::Storage`] on provider failures.
+/// Propagates [`ImpersonateError::Storage`] if [`LaravelImpersonate`] is not registered in the
+/// container or if loading the user fails.
 pub async fn is_impersonating_user<U>(auth: &Auth<U>, session: &Session) -> Result<bool, ImpersonateError>
 where
     U: Authenticatable + Impersonatable,
 {
-    LaravelImpersonate::new()
-        .is_impersonating_user(auth, session)
+    let service = container::resolve::<LaravelImpersonate>()
         .await
+        .map_err(|_| ImpersonateError::storage("resolve_service"))?;
+    service.is_impersonating_user(auth, session).await
 }
 
-/// Top-level helper clearing impersonation keys after a standard login (default configuration).
-pub fn on_real_login(session: &Session) {
-    LaravelImpersonate::new().on_real_login(session);
+/// Top-level helper clearing impersonation keys and revoking any active restoration grant on
+/// the container-registered [`LaravelImpersonate`] service after a standard login.
+///
+/// # Errors
+///
+/// Returns [`ImpersonateError::Storage`] if [`LaravelImpersonate`] is not registered in the
+/// container or if revoking the server-side grant fails.
+pub async fn on_real_login(session: &Session) -> Result<(), ImpersonateError> {
+    let service = container::resolve::<LaravelImpersonate>()
+        .await
+        .map_err(|_| ImpersonateError::storage("resolve_service"))?;
+    service.on_real_login(session)
 }
 
-/// Top-level helper clearing impersonation keys after a standard logout (default configuration).
-pub fn on_real_logout(session: &Session) {
-    LaravelImpersonate::new().on_real_logout(session);
+/// Top-level helper clearing impersonation keys and revoking any active restoration grant on
+/// the container-registered [`LaravelImpersonate`] service after a standard logout.
+///
+/// # Errors
+///
+/// Returns [`ImpersonateError::Storage`] if [`LaravelImpersonate`] is not registered in the
+/// container or if revoking the server-side grant fails.
+pub async fn on_real_logout(session: &Session) -> Result<(), ImpersonateError> {
+    let service = container::resolve::<LaravelImpersonate>()
+        .await
+        .map_err(|_| ImpersonateError::storage("resolve_service"))?;
+    service.on_real_logout(session)
 }
 
 fn ensure_server_side_session_driver() -> Result<(), ImpersonateError> {

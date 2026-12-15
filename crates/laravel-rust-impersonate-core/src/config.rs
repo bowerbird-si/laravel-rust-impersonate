@@ -217,7 +217,7 @@ impl ImpersonateConfig {
             ),
         ];
 
-        // Reject reserved framework session namespaces.
+        // Reject reserved framework session namespaces and core guard session keys.
         for (field, key) in &all_keys {
             for reserved in ["_auth", "_token", "_flash", "_previous"] {
                 if keys_alias(key, reserved) {
@@ -226,6 +226,12 @@ impl ImpersonateConfig {
                         reason: "must not alias reserved framework session keys",
                     });
                 }
+            }
+            if key.starts_with("login_") || key.starts_with("password_hash_") {
+                return Err(ImpersonateError::InvalidConfiguration {
+                    field,
+                    reason: "must not collide with guard auth or password_hash session keys",
+                });
             }
         }
 

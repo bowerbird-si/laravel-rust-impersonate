@@ -145,6 +145,17 @@ pub trait SessionStore {
 
     /// Lists all keys currently stored in the session.
     fn keys(&self) -> Vec<String>;
+
+    /// Unconditionally wipes all stored session keys and attempts to regenerate the session ID.
+    ///
+    /// Used during fail-closed transition recovery so no authentication, password-hash, or
+    /// impersonation keys can survive a failed `take` or `leave` even if regeneration fails.
+    fn invalidate(&mut self) -> Result<(), ImpersonateError> {
+        for key in self.keys() {
+            self.forget(&key);
+        }
+        self.regenerate()
+    }
 }
 
 /// Framework-free cookie abstraction for preserving `remember_web*` cookies across take/leave.
@@ -223,20 +234,17 @@ pub trait AuthGuards<U: Impersonatable> {
     ) -> Result<(), ImpersonateError>;
 
     /// Unconditionally invalidates authentication and password-hash state across all guards
-    /// during fail-closed error recovery, even if a provider lookup or session rotation failed.
+    /// during fail-closed error recovery, without depending on provider lookups or session
+    /// rotation succeeding.
     ///
-    /// The default implementation attempts [`Self::quiet_logout`] on every configured guard;
-    /// custom guards whose `quiet_logout` can fail on provider errors should override this to
-    /// unconditionally remove their session auth and fingerprint keys.
-    fn force_invalidate_auth(&mut self, session: &mut dyn SessionStore, cookies: &mut dyn CookieStore) {
-        for guard in self.guard_names() {
-            let _ = self.quiet_logout(&guard, session, cookies);
-        }
-    }
+    /// Implementations MUST NOT rely on fallible provider lookups and must remove all guard
+    /// auth keys, password-hash fingerprints, and recaller cookies unconditionally.
+    fn force_invalidate_auth(&mut self, session: &mut dyn SessionStore, cookies: &mut dyn CookieStore);
 }
 
 /// Single-use server-side restoration grant binding an impersonation session to a specific
-/// post-`take` session ID, impersonator identity/credentials, and target identity.
+/// post-`take` session ID, impersonator identity/credentials, target identity, and the exact
+/// saved remember-cookie name (if any).
 ///
 /// [`fmt::Debug`] redacts `grant_id`, `post_take_session_id`, and `binding`.
 #[derive(Clone, PartialEq, Eq)]
@@ -254,6 +262,8 @@ pub struct RestorationGrant {
     pub target_id: String,
     /// Session ID observed immediately after `take()` completed login and regeneration.
     pub post_take_session_id: String,
+    /// Exact remember-me cookie name preserved at `take()`, if any.
+    pub saved_remember_cookie_name: Option<String>,
     /// SHA-256 hex digest binding all fields and the impersonator's password hash tag.
     pub binding: String,
 }
@@ -261,6 +271,7 @@ pub struct RestorationGrant {
 impl RestorationGrant {
     /// Creates a new [`RestorationGrant`].
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         grant_id: impl Into<String>,
         impersonator_guard: impl Into<String>,
@@ -268,6 +279,7 @@ impl RestorationGrant {
         target_guard: impl Into<String>,
         target_id: impl Into<String>,
         post_take_session_id: impl Into<String>,
+        saved_remember_cookie_name: Option<String>,
         binding: impl Into<String>,
     ) -> Self {
         Self {
@@ -277,6 +289,7 @@ impl RestorationGrant {
             target_guard: target_guard.into(),
             target_id: target_id.into(),
             post_take_session_id: post_take_session_id.into(),
+            saved_remember_cookie_name,
             binding: binding.into(),
         }
     }
@@ -291,6 +304,7 @@ impl fmt::Debug for RestorationGrant {
             .field("target_guard", &self.target_guard)
             .field("target_id", &self.target_id)
             .field("post_take_session_id", &"[REDACTED]")
+            .field("saved_remember_cookie_name", &self.saved_remember_cookie_name)
             .field("binding", &"[REDACTED]")
             .finish()
     }
@@ -316,8 +330,12 @@ pub trait GrantStore: Send + Sync {
     /// Returns [`ImpersonateError::Storage`] if the backend fails.
     fn consume(&self, grant_id: &str) -> Result<Option<RestorationGrant>, ImpersonateError>;
 
-    /// Best-effort revocation of `grant_id` when impersonation state is cleared or invalidated.
-    fn revoke(&self, grant_id: &str);
+    /// Revokes `grant_id` when impersonation state is cleared or invalidated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImpersonateError::Storage`] if a remote backend fails to revoke the grant.
+    fn revoke(&self, grant_id: &str) -> Result<(), ImpersonateError>;
 }
 
 /// Generates a cryptographically random 256-bit (64 lowercase hex characters) grant identifier.

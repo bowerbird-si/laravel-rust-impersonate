@@ -99,7 +99,7 @@ fn routes(route: &mut Router) {
 
 ### 5. Explicit login/logout hooks and Rust service-provider wiring (`listener.clear_on_login_logout`, `service_provider.*`)
 
-Laravel for Rust 0.3 does not yet fire built-in `Login`/`Logout` events, uses typed container resolution (`ImpersonateServiceProvider` + `container::resolve::<LaravelImpersonate>()`) instead of a string `'impersonate'` facade alias or published PHP config file, and already performs quiet session login without replacing the auth driver. Call `on_real_login(&session)` and `on_real_logout(&session)` in your standard auth handlers; single-use grants bound to the post-`take` session ID also prevent out-of-band logins from inheriting restoration authority even if a hook is missed.
+Laravel for Rust 0.3 does not yet fire built-in `Login`/`Logout` events, uses typed container resolution (`ImpersonateServiceProvider` + `container::resolve::<LaravelImpersonate>()`) instead of a string `'impersonate'` facade alias or published PHP config file, and already performs quiet session login without replacing the auth driver. Call `on_real_login(&session).await` and `on_real_logout(&session).await` in your standard auth handlers; single-use grants bound to the post-`take` session ID also prevent out-of-band logins from inheriting restoration authority even if a hook is missed.
 
 ### 6. Helper functions instead of Blade directives (`blade.directives`)
 
@@ -109,6 +109,6 @@ Laravel for Rust does not run PHP's Blade compiler. Pass the booleans returned b
 
 - **Server-side session driver required:** Laravel for Rust defaults to `SESSION_DRIVER=cookie`. Set `SESSION_DRIVER` to `file`, `database`, `redis`, or `memory` (in tests); `cookie` is rejected with `UnsupportedSessionDriver`.
 - **Register `ImpersonateServiceProvider`:** Built-in routes and `ProtectFromImpersonation` fail closed with `500` if `ImpersonateServiceProvider` is not registered, rather than silently falling back to default session keys or unshared grant stores.
-- **Standard login/logout hooks:** Call `on_real_login(&session)` and `on_real_logout(&session)` in your login and logout handlers to revoke grants and clear impersonation metadata immediately.
+- **Standard login/logout hooks:** Call `on_real_login(&session).await` and `on_real_logout(&session).await` in your login and logout handlers to revoke grants on the container-registered service and clear impersonation metadata immediately.
 - **Single session guard in `laravel-rust` 0.3:** `laravel-rust` 0.3 registers one session guard (`_auth.web`). The adapter fails closed with `MissingUserProvider` if a route passes an unrecognized guard name. Applications that need multiple distinct session guards can use `laravel-rust-impersonate-core` directly.
 - **Strict redirect validation:** External URLs (`https://other.example`) and protocol-relative paths (`//other.example`) are rejected by `ImpersonateConfig::validate()` and `parse_redirect_target`. Use relative paths starting with `/` or register allowed route names in `NamedRouteTable`.

@@ -24,7 +24,7 @@ pub use crate::config::ImpersonateConfig;
 pub use crate::cookie::{
     DEFAULT_REMEMBER_COOKIE_PREFIX, MAX_COOKIE_COUNT, MAX_COOKIE_HEADER_BYTES, MAX_COOKIE_NAME_LEN,
     MAX_COOKIE_VALUE_LEN, RememberCookieRecord, find_remember_cookie, find_remember_cookie_strict,
-    is_authorized_remember_cookie_name, parse_cookie_header,
+    is_authorized_remember_cookie_name, parse_cookie_header, try_parse_cookie_header,
 };
 pub use crate::error::ImpersonateError;
 pub use crate::events::{ImpersonationAuditEvent, LeaveImpersonation, TakeImpersonation};

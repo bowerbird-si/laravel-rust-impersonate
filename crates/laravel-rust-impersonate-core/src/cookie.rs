@@ -168,13 +168,58 @@ pub fn find_remember_cookie(cookies: &[(String, String)], prefix: &str) -> Optio
     find_remember_cookie_strict(cookies, prefix).ok().flatten()
 }
 
+/// Strictly parses a raw HTTP `Cookie` header (`"a=1; b=2"`) in a single bounded pass,
+/// failing closed with [`ImpersonateError::InvalidSessionState`] if the header exceeds
+/// [`MAX_COOKIE_HEADER_BYTES`] or contains more than [`MAX_COOKIE_COUNT`] entries.
+///
+/// Only ASCII spaces (`' '`) and horizontal tabs (`'\t'`) are trimmed around separators;
+/// control characters such as `\r`, `\n`, and `\0` are never silently stripped and cause
+/// the affected entry to be skipped.
+///
+/// # Errors
+///
+/// Returns [`ImpersonateError::InvalidSessionState`] when `header` exceeds
+/// [`MAX_COOKIE_HEADER_BYTES`] or has more than [`MAX_COOKIE_COUNT`] `;`-delimited entries.
+pub fn try_parse_cookie_header(header: &str) -> Result<Vec<(String, String)>, ImpersonateError> {
+    if header.len() > MAX_COOKIE_HEADER_BYTES {
+        return Err(ImpersonateError::InvalidSessionState {
+            reason: "cookie header exceeds safety limits",
+        });
+    }
+
+    let mut out = Vec::new();
+    let mut entries = 0usize;
+    for pair in header.split(';') {
+        entries += 1;
+        if entries > MAX_COOKIE_COUNT {
+            return Err(ImpersonateError::InvalidSessionState {
+                reason: "cookie header exceeds safety limits",
+            });
+        }
+        let trimmed = trim_ows(pair);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((raw_name, raw_val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let name = trim_ows(raw_name);
+        let val = trim_ows(raw_val);
+        if is_valid_cookie_name(name) && is_valid_cookie_value(val) {
+            out.push((name.to_owned(), val.to_owned()));
+        }
+    }
+    Ok(out)
+}
+
 /// Parses a raw HTTP `Cookie` header (`"a=1; b=2"`) into `(name, value)` pairs in a single
 /// bounded pass, skipping malformed entries without panicking.
 ///
 /// Only ASCII spaces (`' '`) and horizontal tabs (`'\t'`) are trimmed around separators;
 /// control characters such as `\r`, `\n`, and `\0` are never silently stripped and cause
 /// the affected entry to be rejected. Scanning stops once [`MAX_COOKIE_HEADER_BYTES`] or
-/// [`MAX_COOKIE_COUNT`] is reached.
+/// [`MAX_COOKIE_COUNT`] is reached. Security-sensitive callers should prefer
+/// [`try_parse_cookie_header`] so oversized headers fail closed.
 #[must_use]
 pub fn parse_cookie_header(header: &str) -> Vec<(String, String)> {
     let bounded = if header.len() > MAX_COOKIE_HEADER_BYTES {

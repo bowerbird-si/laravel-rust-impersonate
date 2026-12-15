@@ -83,7 +83,9 @@ where
         })
     })?;
 
-    let cookies = service.extract_remember_cookies(&request);
+    let cookies = service
+        .extract_remember_cookies(&request)
+        .map_err(into_laravel_error)?;
     let outcome = service
         .take(
             &auth,

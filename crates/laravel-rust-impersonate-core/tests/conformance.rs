@@ -631,9 +631,9 @@ fn clear_and_login_logout_events_match_php_fixtures() {
         )
         .unwrap();
         if case_id.starts_with("login") {
-            mgr.on_real_login(&mut session);
+            mgr.on_real_login(&mut session).unwrap();
         } else {
-            mgr.on_real_logout(&mut session);
+            mgr.on_real_logout(&mut session).unwrap();
         }
         assert_eq!(
             mgr.is_impersonating(&session),

@@ -166,6 +166,7 @@ fuzz_target!(|data: &[u8]| {
         }
 
         let sid_before = session.session_id();
+        let mut pre_leave_snapshot = session.clone();
         let res = mgr.leave(&mut auth, &mut session, &mut cookies, &mut events);
 
         if should_succeed {
@@ -178,8 +179,18 @@ fuzz_target!(|data: &[u8]| {
             assert!(!mgr.has_any_impersonation_state(&session));
             assert_ne!(session.session_id(), sid_before, "leave must rotate session id");
             assert_eq!(events.events().len(), 1, "must emit exactly one leave event");
-            // Second leave must fail (single-use grant + cleared state).
-            assert!(mgr.leave(&mut auth, &mut session, &mut cookies, &mut events).is_err());
+            // Replaying the PRE-leave snapshot MUST fail (single-use grant already consumed).
+            let mut replay_events = VecEventSink::new();
+            assert!(
+                mgr.leave(&mut auth, &mut pre_leave_snapshot, &mut cookies, &mut replay_events)
+                    .is_err(),
+                "pre-leave snapshot replay must fail"
+            );
+            assert!(
+                auth.current_user("web", &pre_leave_snapshot).unwrap().is_none(),
+                "replayed snapshot must fail closed with no authenticated user"
+            );
+            assert!(replay_events.events().is_empty());
         } else {
             assert!(res.is_err(), "mutated leave must fail closed (op={mutation_op})");
             assert!(

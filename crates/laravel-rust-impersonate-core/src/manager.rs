@@ -355,10 +355,11 @@ impl ImpersonateManager {
             return Err(err);
         }
 
-        // 10. Issue single-use server-side grant bound to the post-take session ID.
+        // 10. Issue single-use server-side grant bound to the post-take session ID and exact remember cookie name.
         let post_take_sid = session.session_id();
         let from_id = active_user.impersonate_id();
         let to_id = resolved_to.impersonate_id();
+        let saved_cookie_name = saved_remember.as_ref().map(|r| r.name.clone());
         let binding = compute_credential_binding(
             &grant_id,
             &current_guard,
@@ -367,16 +368,18 @@ impl ImpersonateManager {
             &effective_target_guard,
             &to_id,
             &post_take_sid,
+            saved_cookie_name.as_deref(),
         );
-        let grant = RestorationGrant {
-            grant_id: grant_id.clone(),
-            impersonator_guard: current_guard.clone(),
-            impersonator_id: from_id.clone(),
-            target_guard: effective_target_guard.clone(),
-            target_id: to_id,
-            post_take_session_id: post_take_sid,
-            binding: binding.clone(),
-        };
+        let grant = RestorationGrant::new(
+            grant_id.clone(),
+            current_guard.clone(),
+            from_id.clone(),
+            effective_target_guard.clone(),
+            to_id,
+            post_take_sid,
+            saved_cookie_name,
+            binding.clone(),
+        );
         if let Err(err) = self.grant_store.insert(grant) {
             self.fail_closed_transition(auth, session, cookies, Some(&grant_id));
             return Err(err);
@@ -533,11 +536,18 @@ impl ImpersonateManager {
 
         let current_sid = session.session_id();
         let target_id = impersonated.impersonate_id();
+        let saved_cookie_name = saved_remember.as_ref().map(|r| r.name.as_str());
+        let cookie_name_matches = match (grant.saved_remember_cookie_name.as_deref(), saved_cookie_name) {
+            (Some(expected), Some(actual)) => ct_str_eq(expected, actual),
+            (None, None) => true,
+            _ => false,
+        };
         let grant_context_matches = ct_str_eq(&grant.impersonator_guard, &impersonator_guard)
             && ct_str_eq(&grant.impersonator_id, &impersonator_id)
             && ct_str_eq(&grant.target_guard, &effective_using)
             && ct_str_eq(&grant.target_id, &target_id)
-            && ct_str_eq(&grant.post_take_session_id, &current_sid);
+            && ct_str_eq(&grant.post_take_session_id, &current_sid)
+            && cookie_name_matches;
 
         if !grant_context_matches {
             self.fail_closed_transition(auth, session, cookies, Some(&grant_id));
@@ -555,6 +565,7 @@ impl ImpersonateManager {
             &effective_using,
             &target_id,
             &current_sid,
+            saved_cookie_name,
         );
         let session_binding_ok = bool::from(stored_binding.as_bytes().ct_eq(expected_binding.as_bytes()));
         let grant_binding_ok = bool::from(grant.binding.as_bytes().ct_eq(expected_binding.as_bytes()));
@@ -615,35 +626,56 @@ impl ImpersonateManager {
 
     /// Removes all impersonation keys from the session and revokes any active restoration grant
     /// (PHP `ImpersonateManager::clear()`).
+    ///
+    /// Prefer [`Self::try_clear`] when using a remote [`GrantStore`] that can fail revocation.
     pub fn clear(&self, session: &mut dyn SessionStore) {
-        if let Some(grant_id) = session
+        let _ = self.try_clear(session);
+    }
+
+    /// Removes all impersonation keys from the session and revokes any active restoration grant,
+    /// propagating any [`GrantStore::revoke`] error after clearing all session keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImpersonateError::Storage`] if revoking the server-side grant fails.
+    pub fn try_clear(&self, session: &mut dyn SessionStore) -> Result<(), ImpersonateError> {
+        let grant_id = session
             .get(&self.grant_id_key())
-            .and_then(|v| v.as_str().map(str::to_owned))
-        {
-            self.grant_store.revoke(&grant_id);
-        }
+            .and_then(|v| v.as_str().map(str::to_owned));
         session.forget(&self.config.session_key);
         session.forget(&self.config.session_guard);
         session.forget(&self.config.session_guard_using);
         session.forget(&self.config.remember_cookie_prefix);
         session.forget(&self.credential_binding_key());
         session.forget(&self.grant_id_key());
+        if let Some(gid) = grant_id {
+            self.grant_store.revoke(&gid)?;
+        }
+        Ok(())
     }
 
     /// Clears impersonation metadata, revokes any active grant, and clears unused one-shot
     /// leave redirect overrides when a standard (non-impersonation) login occurs
     /// (PHP `ImpersonateServiceProvider` listener on `Illuminate\Auth\Events\Login`).
-    pub fn on_real_login(&self, session: &mut dyn SessionStore) {
-        self.clear(session);
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImpersonateError::Storage`] if revoking the server-side grant fails.
+    pub fn on_real_login(&self, session: &mut dyn SessionStore) -> Result<(), ImpersonateError> {
         session.forget(&self.config.leave_redirect_session_key);
+        self.try_clear(session)
     }
 
     /// Clears impersonation metadata, revokes any active grant, and clears unused one-shot
     /// leave redirect overrides when a standard (non-impersonation) logout occurs
     /// (PHP `ImpersonateServiceProvider` listener on `Illuminate\Auth\Events\Logout`).
-    pub fn on_real_logout(&self, session: &mut dyn SessionStore) {
-        self.clear(session);
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImpersonateError::Storage`] if revoking the server-side grant fails.
+    pub fn on_real_logout(&self, session: &mut dyn SessionStore) -> Result<(), ImpersonateError> {
         session.forget(&self.config.leave_redirect_session_key);
+        self.try_clear(session)
     }
 
     /// Resolves and validates the redirect destination after taking impersonation
@@ -792,22 +824,23 @@ impl ImpersonateManager {
         extra_grant_id: Option<&str>,
     ) {
         if let Some(gid) = extra_grant_id {
-            self.grant_store.revoke(gid);
+            let _ = self.grant_store.revoke(gid);
         }
+        let _ = self.try_clear(session);
         auth.force_invalidate_auth(session, cookies);
-        self.clear(session);
         session.forget(&self.config.leave_redirect_session_key);
-        let _ = session.regenerate();
+        let _ = session.invalidate();
     }
 }
 
 /// Computes a deterministic SHA-256 hex digest binding
-/// `(grant_id, impersonator_guard, impersonator_id, impersonator_password_hash, target_guard, target_id, post_take_session_id)`.
+/// `(grant_id, impersonator_guard, impersonator_id, impersonator_password_hash, target_guard, target_id, post_take_session_id, saved_remember_cookie_name)`.
 ///
 /// Each field is length-prefixed so arbitrary delimiters cannot collide, and `None` vs `Some("")`
-/// password hashes are explicitly distinguished. The raw password hash is never written to the
+/// optional fields are explicitly distinguished. The raw password hash is never written to the
 /// session under a second key.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn compute_credential_binding(
     grant_id: &str,
     impersonator_guard: &str,
@@ -816,9 +849,10 @@ pub fn compute_credential_binding(
     target_guard: &str,
     target_id: &str,
     post_take_session_id: &str,
+    saved_remember_cookie_name: Option<&str>,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"impersonate-cred-v3");
+    hasher.update(b"impersonate-cred-v4");
     update_len_prefixed(&mut hasher, grant_id.as_bytes());
     update_len_prefixed(&mut hasher, impersonator_guard.as_bytes());
     update_len_prefixed(&mut hasher, impersonator_id.as_bytes());
@@ -834,6 +868,15 @@ pub fn compute_credential_binding(
     update_len_prefixed(&mut hasher, target_guard.as_bytes());
     update_len_prefixed(&mut hasher, target_id.as_bytes());
     update_len_prefixed(&mut hasher, post_take_session_id.as_bytes());
+    match saved_remember_cookie_name {
+        Some(name) => {
+            hasher.update([1u8]);
+            update_len_prefixed(&mut hasher, name.as_bytes());
+        }
+        None => {
+            hasher.update([0u8]);
+        }
+    }
     let digest = hasher.finalize();
     hex_encode(&digest)
 }

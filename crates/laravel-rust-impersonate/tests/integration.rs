@@ -311,14 +311,18 @@ async fn tamper_session(session: Session, Params(id): Params<String>) -> &'stati
     "tampered"
 }
 
-async fn real_login_clear(session: Session) -> &'static str {
-    on_real_login(&session);
-    "cleared"
+async fn real_login_clear(session: Session) -> laravel::Result<&'static str> {
+    on_real_login(&session)
+        .await
+        .map_err(laravel_rust_impersonate::into_laravel_error)?;
+    Ok("cleared")
 }
 
-async fn real_logout_clear(session: Session) -> &'static str {
-    on_real_logout(&session);
-    "cleared"
+async fn real_logout_clear(session: Session) -> laravel::Result<&'static str> {
+    on_real_logout(&session)
+        .await
+        .map_err(laravel_rust_impersonate::into_laravel_error)?;
+    Ok("cleared")
 }
 
 async fn helpers_endpoint(auth: Auth<TestUser>, session: Session) -> laravel::Result<String> {
@@ -1256,4 +1260,124 @@ async fn provider_binding_and_fresh_actor_reload_and_debug_redaction() {
     let dbg = format!("{mutation:?}");
     assert!(!dbg.contains("SENTINEL_RECALLER_SECRET_42"));
     assert!(dbg.contains("[REDACTED]"));
+}
+
+#[tokio::test]
+async fn top_level_hooks_revoke_registered_grant_and_missing_fingerprint_and_failing_leave_listener_fail_closed()
+ {
+    // 1. Custom session key + top-level `on_real_logout(&session).await` MUST revoke the
+    //    registered grant so a pre-logout saved session cookie cannot restore admin #1.
+    let custom_cfg = ImpersonateConfig::new()
+        .with_session_key("custom_imp_by")
+        .with_session_guard("custom_imp_guard")
+        .with_session_guard_using("custom_imp_using");
+    let users = TestUsers::seeded();
+    let app = Application::configure()
+        .replace_env(test_env())
+        .with_providers(|providers| {
+            providers.add(ImpersonateServiceProvider::with_config(custom_cfg.clone()).unwrap());
+        })
+        .with_services(move |services| {
+            services.instance(users.clone());
+        })
+        .with_auth(|auth, _| {
+            auth.session::<TestUsers>();
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                app_routes(route);
+                route.post("/strip-fingerprint", |session: Session| async move {
+                    // Leave `_auth.web.id` present while deleting `_auth.web.fingerprint`!
+                    session.forget("_auth.web.fingerprint");
+                    "stripped"
+                });
+            });
+        })
+        .create();
+
+    let mut jar = HashMap::new();
+    merge_cookies(&mut jar, &app.post("/test-login/1").await);
+    let take = apply_cookies(app.post("/impersonate/take/2"), &jar).await;
+    take.assert_status(302);
+    merge_cookies(&mut jar, &take);
+    let snapshot_before_logout = jar.clone();
+
+    let clear = apply_cookies(app.post("/real-logout-clear"), &jar).await;
+    clear.assert_ok();
+    merge_cookies(&mut jar, &clear);
+
+    // Replaying the pre-logout snapshot MUST fail (403) because top-level `on_real_logout`
+    // resolved the registered service, cleared custom keys, and revoked the grant!
+    let replay = apply_cookies(app.post("/impersonate/leave"), &snapshot_before_logout).await;
+    replay.assert_status(403);
+
+    // 2. Stripping `_auth.web.fingerprint` while keeping `_auth.web.id` and sending member #2's
+    //    valid `remember_web` cookie MUST fail closed BEFORE calling `auth.user()` (no recall).
+    let member_rem = app.post("/test-login-remember/2").await;
+    let member_remember_cookie = cookie_pairs(&member_rem)
+        .into_iter()
+        .find(|(k, _)| k == "remember_web")
+        .expect("remember_web for #2")
+        .1;
+    let mut jar2 = HashMap::new();
+    merge_cookies(&mut jar2, &app.post("/test-login/1").await);
+    let take2 = apply_cookies(app.post("/impersonate/take/2"), &jar2).await;
+    take2.assert_status(302);
+    merge_cookies(&mut jar2, &take2);
+    let stripped = apply_cookies(app.post("/strip-fingerprint"), &jar2).await;
+    stripped.assert_ok();
+    merge_cookies(&mut jar2, &stripped);
+    jar2.insert("remember_web".to_owned(), member_remember_cookie);
+    let leave_no_fp = apply_cookies(app.post("/impersonate/leave"), &jar2).await;
+    leave_no_fp.assert_status(403);
+
+    // 3. Failing `LeaveImpersonation` listener MUST clear BOTH session AND in-request `Auth<U>` cache.
+    let users3 = TestUsers::seeded();
+    let app_fail_leave = Application::configure()
+        .replace_env(test_env())
+        .with_providers(|providers| {
+            providers.add(ImpersonateServiceProvider::new());
+        })
+        .with_services(move |services| {
+            services.instance(users3.clone());
+        })
+        .with_auth(|auth, _| {
+            auth.session::<TestUsers>();
+        })
+        .with_events(|events, _| {
+            events.listen(|_ev: Event<LeaveImpersonation<TestUser>>| async move {
+                Err::<(), laravel::Error>(laravel::abort_with(500, "leave listener failure"))
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                app_routes(route);
+                route.post(
+                    "/leave-and-check-cache",
+                    |auth: Auth<TestUser>, session: Session| async move {
+                        let svc = laravel::container::resolve::<LaravelImpersonate>().await.unwrap();
+                        let provider = laravel::container::resolve::<TestUsers>().await.unwrap();
+                        let err = svc.leave(&auth, &session, &*provider).await.unwrap_err();
+                        assert_eq!(err, ImpersonateError::storage("event_dispatch"));
+                        // Same-request `auth.user()` MUST return None (not cached admin #1!).
+                        let cached_after = auth.user().await.unwrap();
+                        assert!(
+                            cached_after.is_none(),
+                            "in-request Auth<U> cache must be cleared on failing leave listener"
+                        );
+                        "cache-cleared"
+                    },
+                );
+            });
+        })
+        .create();
+
+    let mut jar3 = HashMap::new();
+    merge_cookies(&mut jar3, &app_fail_leave.post("/test-login/1").await);
+    let take3 = apply_cookies(app_fail_leave.post("/impersonate/take/2"), &jar3).await;
+    take3.assert_status(302);
+    merge_cookies(&mut jar3, &take3);
+    let check_res = apply_cookies(app_fail_leave.post("/leave-and-check-cache"), &jar3).await;
+    check_res.assert_ok();
+    assert_eq!(check_res.text(), "cache-cleared");
 }

@@ -5,6 +5,7 @@
 //! and custom frameworks.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
@@ -89,9 +90,19 @@ impl SessionStore for InMemorySession {
 }
 
 /// Thread-safe in-memory [`GrantStore`] supporting atomic single-use grant consumption.
-#[derive(Debug, Default)]
+///
+/// [`fmt::Debug`] redacts all grant identifiers and prints only the active grant count.
+#[derive(Default)]
 pub struct InMemoryGrantStore {
     grants: Mutex<HashMap<String, RestorationGrant>>,
+}
+
+impl fmt::Debug for InMemoryGrantStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InMemoryGrantStore")
+            .field("active_grants", &self.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl InMemoryGrantStore {
@@ -126,9 +137,10 @@ impl GrantStore for InMemoryGrantStore {
         Ok(guard.remove(grant_id))
     }
 
-    fn revoke(&self, grant_id: &str) {
+    fn revoke(&self, grant_id: &str) -> Result<(), ImpersonateError> {
         let mut guard = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
         guard.remove(grant_id);
+        Ok(())
     }
 }
 

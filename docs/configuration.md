@@ -79,4 +79,4 @@ fn remember_return_path(session: &Session) {
 
 ## Clearing impersonation on real login or logout
 
-Laravel for Rust 0.3 does not emit built-in `Login` or `Logout` events. Call `on_real_login(&session)` or `on_real_logout(&session)` (or `LaravelImpersonate::clear(&session)`) in your standard login and logout handlers so stale impersonation keys are always cleared.
+Laravel for Rust 0.3 does not emit built-in `Login` or `Logout` events. Call `on_real_login(&session).await` or `on_real_logout(&session).await` (or `LaravelImpersonate::try_clear(&session)`) in your standard login and logout handlers so stale impersonation keys are cleared and active grants are revoked.
