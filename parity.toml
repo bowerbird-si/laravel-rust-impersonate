@@ -29,7 +29,7 @@ count = 54
 source = "self"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-15
 
 # ---------------------------------------------------------------------------
@@ -388,20 +388,43 @@ tests = [
 [[ability]]
 id = "controller.take"
 upstream = "ImpersonateController::take($request, $id, $guardName = null)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-impersonate/tests/integration.rs::controller_take_and_leave_regenerate_session_and_dispatch_events",
+  "crates/laravel-rust-impersonate/tests/integration.rs::controller_refuses_guest_self_nested_and_policy_denials",
+  "crates/laravel-rust-impersonate/tests/integration.rs::controller_preserves_and_restores_remember_web_cookie",
+  "conformance/fixtures/controller-and-middleware.json#controller-take-success-default",
+  "conformance/fixtures/controller-and-middleware.json#controller-take-self-same-guard-forbidden",
+  "conformance/fixtures/controller-and-middleware.json#controller-take-nested-forbidden",
+  "conformance/fixtures/controller-and-middleware.json#controller-take-cannot-impersonate-forbidden",
+  "conformance/fixtures/controller-and-middleware.json#controller-take-target-not-found",
+]
 
 [[ability]]
 id = "controller.leave"
 upstream = "ImpersonateController::leave()"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-impersonate/tests/integration.rs::controller_take_and_leave_regenerate_session_and_dispatch_events",
+  "crates/laravel-rust-impersonate/tests/integration.rs::controller_leave_refuses_invalid_tampered_and_password_changed_sessions",
+  "crates/laravel-rust-impersonate/tests/integration.rs::controller_redirects_and_protect_middleware_match_php_fixtures",
+  "conformance/fixtures/controller-and-middleware.json#controller-leave-not-impersonating-forbidden",
+  "conformance/fixtures/controller-and-middleware.json#controller-leave-success-default",
+  "conformance/fixtures/controller-and-middleware.json#controller-leave-success-session-override",
+]
 
 [[ability]]
 id = "routes.macro"
 upstream = "Route::impersonate() registering impersonate and impersonate.leave routes"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-impersonate/tests/integration.rs::routes_require_post_and_enforce_csrf",
+  "crates/laravel-rust-impersonate/tests/integration.rs::controller_take_and_leave_regenerate_session_and_dispatch_events",
+  "conformance/fixtures/controller-and-middleware.json#routes-and-middleware-registered",
+]
 
 [[ability]]
 id = "routes.http_method"
@@ -409,12 +432,20 @@ upstream = "GET /impersonate/take/{id}/{guardName?} and GET /impersonate/leave"
 status = "diverged"
 core = true
 reason = "Built-in impersonation routes register POST endpoints protected by Laravel for Rust's CSRF middleware (PreventRequestForgery) rather than GET endpoints, preventing cross-site requests and link prefetches from triggering identity switches."
+tests = [
+  "crates/laravel-rust-impersonate/tests/integration.rs::routes_require_post_and_enforce_csrf",
+]
 
 [[ability]]
 id = "middleware.protect_from_impersonation"
 upstream = "ProtectFromImpersonation middleware (impersonate.protect)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-impersonate/tests/integration.rs::controller_redirects_and_protect_middleware_match_php_fixtures",
+  "conformance/fixtures/controller-and-middleware.json#middleware-protect-allows-when-not-impersonating",
+  "conformance/fixtures/controller-and-middleware.json#middleware-protect-blocks-when-impersonating",
+]
 
 # ---------------------------------------------------------------------------
 # Helpers and Blade directives (src/helpers.php, ImpersonateServiceProvider)
