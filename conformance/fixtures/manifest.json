@@ -1,0 +1,17 @@
+{
+    "format_version": 1,
+    "generator": "conformance/php/generate.php",
+    "php": "8.5.12",
+    "packages": {
+        "lab404/laravel-impersonate": "1.7.8",
+        "laravel/framework": "v13.46.0",
+        "symfony/http-foundation": "v8.2.1"
+    },
+    "files": {
+        "config-defaults.json": 6,
+        "manager-flows.json": 25,
+        "controller-and-middleware.json": 16,
+        "model-and-helpers.json": 7
+    },
+    "total_cases": 54
+}

@@ -1,0 +1,204 @@
+{
+    "schema": 1,
+    "cases": [
+        {
+            "id": "routes-and-middleware-registered",
+            "expected": {
+                "take_route_uri": "impersonate/take/{id}/{guardName?}",
+                "take_route_methods": [
+                    "GET",
+                    "HEAD"
+                ],
+                "leave_route_uri": "impersonate/leave",
+                "leave_route_methods": [
+                    "GET",
+                    "HEAD"
+                ],
+                "middleware_alias": "Lab404\\Impersonate\\Middleware\\ProtectFromImpersonation"
+            }
+        },
+        {
+            "id": "controller-take-success-default",
+            "input": {
+                "actor_id": 1,
+                "target_id": 2,
+                "guard": null
+            },
+            "expected": {
+                "status": 302,
+                "location": "https://app.example.test",
+                "is_impersonating": true,
+                "impersonator_id": 1,
+                "current_user_id": 2
+            }
+        },
+        {
+            "id": "controller-take-success-custom-uri",
+            "input": {
+                "actor_id": 1,
+                "target_id": 2,
+                "take_redirect_to": "/dashboard"
+            },
+            "expected": {
+                "status": 302,
+                "location": "https://app.example.test/dashboard",
+                "is_impersonating": true,
+                "impersonator_id": 1,
+                "current_user_id": 2
+            }
+        },
+        {
+            "id": "controller-take-success-back",
+            "input": {
+                "actor_id": 1,
+                "target_id": 2,
+                "take_redirect_to": "back"
+            },
+            "expected": {
+                "status": 302,
+                "location": "https://app.example.test/previous",
+                "is_impersonating": true,
+                "impersonator_id": 1,
+                "current_user_id": 2
+            }
+        },
+        {
+            "id": "controller-take-self-same-guard-forbidden",
+            "input": {
+                "actor_guard": "web",
+                "actor_id": 1,
+                "target_guard": "web",
+                "target_id": 1
+            },
+            "expected": {
+                "status": 403,
+                "location": null,
+                "is_impersonating": false,
+                "impersonator_id": null,
+                "current_user_id": 1
+            }
+        },
+        {
+            "id": "controller-take-same-id-other-guard-allowed",
+            "input": {
+                "actor_guard": "otheruser",
+                "actor_id": 1,
+                "target_guard": "web",
+                "target_id": 1
+            },
+            "expected": {
+                "status": 302,
+                "location": "https://app.example.test",
+                "is_impersonating": true,
+                "impersonator_guard": "otheruser",
+                "impersonator_guard_using": "web",
+                "web_user_id": 1
+            }
+        },
+        {
+            "id": "controller-take-nested-forbidden",
+            "input": {
+                "already_impersonating": true,
+                "target_id": 3
+            },
+            "expected": {
+                "status": 403,
+                "location": null,
+                "is_impersonating": true,
+                "impersonator_id": 1,
+                "current_user_id": 2
+            }
+        },
+        {
+            "id": "controller-take-cannot-impersonate-forbidden",
+            "input": {
+                "actor_id": 2,
+                "target_id": 1
+            },
+            "expected": {
+                "status": 403,
+                "location": null,
+                "is_impersonating": false,
+                "impersonator_id": null,
+                "current_user_id": 2
+            }
+        },
+        {
+            "id": "controller-take-cannot-be-impersonated-refused",
+            "input": {
+                "actor_id": 1,
+                "target_id": 3
+            },
+            "expected": {
+                "status": 302,
+                "location": "https://app.example.test/previous",
+                "is_impersonating": false,
+                "impersonator_id": null,
+                "current_user_id": 1
+            }
+        },
+        {
+            "id": "controller-take-target-not-found",
+            "input": {
+                "actor_id": 1,
+                "target_id": 999
+            },
+            "expected": {
+                "status": 404,
+                "error": "ModelNotFoundException",
+                "is_impersonating": false
+            }
+        },
+        {
+            "id": "controller-leave-not-impersonating-forbidden",
+            "expected": {
+                "status": 403,
+                "location": null,
+                "is_impersonating": false,
+                "current_user_id": 1
+            }
+        },
+        {
+            "id": "controller-leave-success-default",
+            "expected": {
+                "status": 302,
+                "location": "https://app.example.test",
+                "is_impersonating": false,
+                "current_user_id": 1
+            }
+        },
+        {
+            "id": "controller-leave-success-back",
+            "expected": {
+                "status": 302,
+                "location": "https://app.example.test/previous",
+                "is_impersonating": false,
+                "current_user_id": 1
+            }
+        },
+        {
+            "id": "controller-leave-success-session-override",
+            "expected": {
+                "status": 302,
+                "location": "https://app.example.test/after-leave",
+                "is_impersonating": false,
+                "current_user_id": 1
+            }
+        },
+        {
+            "id": "middleware-protect-allows-when-not-impersonating",
+            "expected": {
+                "next_called": true,
+                "body": "private-content"
+            }
+        },
+        {
+            "id": "middleware-protect-blocks-when-impersonating",
+            "expected": {
+                "next_called": false,
+                "status": 302,
+                "location": "https://app.example.test/previous"
+            }
+        }
+    ]
+}

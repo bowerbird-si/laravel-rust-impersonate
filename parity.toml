@@ -5,7 +5,7 @@ schema = 1
 [upstream]
 package = "lab404/laravel-impersonate"
 version = "1.7.8"
-commit = "0008a39da8914cc946b6a5ed211230708ee736b3"     # the full commit SHA of that release
+commit = "0008a39da8914cc946b6a5ed211230708ee736b3"
 license = "MIT"
 url = "https://github.com/404labfr/laravel-impersonate"
 
@@ -16,6 +16,8 @@ php = "8.5"
 
 [environment.packages]
 "lab404/laravel-impersonate" = "1.7.8"
+"laravel/framework" = "v13.46.0"
+"symfony/http-foundation" = "v8.2.1"
 
 [regenerate]
 setup = "install-php-extensions @composer >/dev/null"
@@ -23,19 +25,461 @@ command = "conformance/generate.sh"
 outputs = ["conformance/fixtures"]
 
 [fixtures]
-count = 0
+count = 54
 source = "self"
 
 [parity]
 level = "partial"
 verified = 2026-12-15
 
-# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
-# A covered ability names specific tests or cases, for example:
-# tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
-# See the php-parity skill.
+# ---------------------------------------------------------------------------
+# Configuration defaults (config/laravel-impersonate.php)
+# ---------------------------------------------------------------------------
+
 [[ability]]
-id = "example"
-upstream = "Replace with the first ability of lab404/laravel-impersonate"
+id = "config.session_key"
+upstream = "config('laravel-impersonate.session_key') (default 'impersonated_by')"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::config_defaults_match_php_fixtures",
+  "conformance/fixtures/config-defaults.json#config-default-session-key",
+]
+
+[[ability]]
+id = "config.session_guard"
+upstream = "config('laravel-impersonate.session_guard') (default 'impersonator_guard')"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::config_defaults_match_php_fixtures",
+  "conformance/fixtures/config-defaults.json#config-default-session-guard",
+]
+
+[[ability]]
+id = "config.session_guard_using"
+upstream = "config('laravel-impersonate.session_guard_using') (default 'impersonator_guard_using')"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::config_defaults_match_php_fixtures",
+  "conformance/fixtures/config-defaults.json#config-default-session-guard-using",
+]
+
+[[ability]]
+id = "config.default_impersonator_guard"
+upstream = "config('laravel-impersonate.default_impersonator_guard') (default 'web')"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::config_defaults_match_php_fixtures",
+  "conformance/fixtures/config-defaults.json#config-default-default-impersonator-guard",
+]
+
+[[ability]]
+id = "config.take_redirect_to"
+upstream = "config('laravel-impersonate.take_redirect_to') (default '/')"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::config_defaults_match_php_fixtures",
+  "conformance/fixtures/config-defaults.json#config-default-take-redirect-to",
+]
+
+[[ability]]
+id = "config.leave_redirect_to"
+upstream = "config('laravel-impersonate.leave_redirect_to') (default '/')"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::config_defaults_match_php_fixtures",
+  "conformance/fixtures/config-defaults.json#config-default-leave-redirect-to",
+]
+
+# ---------------------------------------------------------------------------
+# ImpersonateManager (src/Services/ImpersonateManager.php)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "manager.find_user_by_id"
+upstream = "ImpersonateManager::findUserById($id, $guardName = null)"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::find_user_by_id_matches_php_fixtures",
+  "conformance/fixtures/manager-flows.json#find-user-default-guard",
+  "conformance/fixtures/manager-flows.json#find-user-explicit-guard-otheruser",
+  "conformance/fixtures/manager-flows.json#find-user-not-found",
+]
+
+[[ability]]
+id = "manager.is_impersonating"
+upstream = "ImpersonateManager::isImpersonating(): bool"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::initial_and_current_guard_match_php_fixtures",
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_same_guard_matches_php_fixtures",
+  "conformance/fixtures/manager-flows.json#state-initial-not-impersonating",
+]
+
+[[ability]]
+id = "manager.get_impersonator_id"
+upstream = "ImpersonateManager::getImpersonatorId()"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_same_guard_matches_php_fixtures",
+  "conformance/fixtures/manager-flows.json#take-and-leave-same-guard",
+]
+
+[[ability]]
+id = "manager.get_impersonator"
+upstream = "ImpersonateManager::getImpersonator()"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_cross_guard_and_different_tables_match_php_fixtures",
+  "conformance/fixtures/manager-flows.json#take-and-leave-different-tables",
+]
+
+[[ability]]
+id = "manager.get_impersonator_guard_name"
+upstream = "ImpersonateManager::getImpersonatorGuardName()"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_cross_guard_and_different_tables_match_php_fixtures",
+  "conformance/fixtures/manager-flows.json#take-and-leave-cross-guard",
+]
+
+[[ability]]
+id = "manager.get_impersonator_guard_using_name"
+upstream = "ImpersonateManager::getImpersonatorGuardUsingName()"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_null_target_guard_matches_php_fixtures",
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_cross_guard_and_different_tables_match_php_fixtures",
+  "conformance/fixtures/manager-flows.json#take-and-leave-null-target-guard",
+]
+
+[[ability]]
+id = "manager.get_current_auth_guard_name"
+upstream = "ImpersonateManager::getCurrentAuthGuardName()"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::initial_and_current_guard_match_php_fixtures",
+  "conformance/fixtures/manager-flows.json#current-auth-guard-web",
+  "conformance/fixtures/manager-flows.json#current-auth-guard-admin",
+  "conformance/fixtures/manager-flows.json#current-auth-guard-otheruser",
+]
+
+[[ability]]
+id = "manager.take"
+upstream = "ImpersonateManager::take($from, $to, $guardName = null)"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_same_guard_matches_php_fixtures",
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_cross_guard_and_different_tables_match_php_fixtures",
+  "crates/laravel-rust-impersonate-core/tests/security.rs::manager_guarantees_session_regeneration_even_if_guard_omits_it",
+  "conformance/fixtures/manager-flows.json#take-and-leave-same-guard",
+]
+
+[[ability]]
+id = "manager.leave"
+upstream = "ImpersonateManager::leave(): bool"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_same_guard_matches_php_fixtures",
+  "crates/laravel-rust-impersonate-core/tests/security.rs::leave_cannot_escalate_when_not_impersonating_or_session_tampered",
+  "crates/laravel-rust-impersonate-core/tests/security.rs::leave_fails_closed_when_impersonator_password_changed_or_deleted",
+  "conformance/fixtures/manager-flows.json#take-and-leave-same-guard",
+]
+
+[[ability]]
+id = "manager.clear"
+upstream = "ImpersonateManager::clear()"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::clear_and_login_logout_events_match_php_fixtures",
+  "conformance/fixtures/manager-flows.json#clear-removes-session-keys",
+]
+
+[[ability]]
+id = "manager.session_key_getters"
+upstream = "ImpersonateManager::getSessionKey / getSessionGuard / getSessionGuardUsing / getDefaultSessionGuard"
+status = "covered"
+core = false
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::redirect_resolution_and_custom_config_match_php_fixtures",
+  "conformance/fixtures/manager-flows.json#custom-session-keys-config",
+]
+
+[[ability]]
+id = "manager.get_take_redirect_to"
+upstream = "ImpersonateManager::getTakeRedirectTo(): string"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::redirect_resolution_and_custom_config_match_php_fixtures",
+  "crates/laravel-rust-impersonate-core/tests/security.rs::redirect_parser_rejects_open_redirects_and_crlf",
+  "conformance/fixtures/manager-flows.json#redirect-uri",
+  "conformance/fixtures/manager-flows.json#redirect-back-keyword",
+  "conformance/fixtures/manager-flows.json#redirect-named-route",
+]
+
+[[ability]]
+id = "manager.get_leave_redirect_to"
+upstream = "ImpersonateManager::getLeaveRedirectTo(): string (including laravel-impersonate:leave_redirect_to session override)"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::redirect_resolution_and_custom_config_match_php_fixtures",
+  "conformance/fixtures/manager-flows.json#redirect-leave-session-override",
+]
+
+[[ability]]
+id = "manager.remember_cookie"
+upstream = "ImpersonateManager remember_web cookie preservation across take/leave without mutating remember_token"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::remember_cookie_preservation_matches_php_fixtures",
+  "crates/laravel-rust-impersonate-core/tests/security.rs::cookie_parser_and_config_validation_reject_malformed_inputs",
+  "conformance/fixtures/manager-flows.json#remember-cookie-preserved-across-take-leave",
+]
+
+[[ability]]
+id = "manager.take.policy_enforcement"
+upstream = "ImpersonateManager::take() policy hooks, self/nested refusal, actor check, and credential binding"
+status = "diverged"
+core = true
+reason = "This port enforces can_impersonate(), can_be_impersonated(), actor-identity match, self-impersonation refusal, nested-impersonation refusal, redirect safety validation, and impersonator credential-change verification directly inside ImpersonateManager so programmatic callers cannot bypass authorization or leave checks."
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/security.rs::take_enforces_both_policy_hooks_directly",
+  "crates/laravel-rust-impersonate-core/tests/security.rs::take_refuses_self_impersonation_on_same_guard_but_allows_distinct_guard",
+  "crates/laravel-rust-impersonate-core/tests/security.rs::take_refuses_nested_impersonation",
+  "crates/laravel-rust-impersonate-core/tests/security.rs::take_refuses_unauthenticated_and_actor_mismatch",
+]
+
+# ---------------------------------------------------------------------------
+# SessionGuard (src/Guard/SessionGuard.php)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "guard.quiet_login"
+upstream = "SessionGuard::quietLogin($user)"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::quiet_login_and_logout_match_php_fixtures",
+  "crates/laravel-rust-impersonate-core/tests/security.rs::password_hash_session_key_updated_on_take_and_restored_on_leave",
+  "conformance/fixtures/manager-flows.json#quiet-login-and-quiet-logout",
+]
+
+[[ability]]
+id = "guard.quiet_logout"
+upstream = "SessionGuard::quietLogout()"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::quiet_login_and_logout_match_php_fixtures",
+  "conformance/fixtures/manager-flows.json#quiet-login-and-quiet-logout",
+]
+
+# ---------------------------------------------------------------------------
+# Model trait (src/Models/Impersonate.php)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "model.can_impersonate"
+upstream = "Impersonate::canImpersonate(): bool"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::model_trait_and_helpers_match_php_fixtures",
+  "conformance/fixtures/model-and-helpers.json#trait-defaults-allow-both",
+]
+
+[[ability]]
+id = "model.can_be_impersonated"
+upstream = "Impersonate::canBeImpersonated(): bool"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::model_trait_and_helpers_match_php_fixtures",
+  "conformance/fixtures/model-and-helpers.json#trait-defaults-allow-both",
+]
+
+[[ability]]
+id = "model.impersonate"
+upstream = "Impersonate::impersonate($user, $guardName = null)"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_same_guard_matches_php_fixtures",
+  "conformance/fixtures/model-and-helpers.json#trait-lifecycle-and-hooks",
+]
+
+[[ability]]
+id = "model.is_impersonated"
+upstream = "Impersonate::isImpersonated(): bool"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_same_guard_matches_php_fixtures",
+  "conformance/fixtures/model-and-helpers.json#trait-lifecycle-and-hooks",
+]
+
+[[ability]]
+id = "model.leave_impersonation"
+upstream = "Impersonate::leaveImpersonation()"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_same_guard_matches_php_fixtures",
+  "conformance/fixtures/model-and-helpers.json#trait-lifecycle-and-hooks",
+]
+
+# ---------------------------------------------------------------------------
+# Events & listeners (src/Events/*, src/ImpersonateServiceProvider.php)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "event.take_impersonation"
+upstream = "Lab404\\Impersonate\\Events\\TakeImpersonation"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_same_guard_matches_php_fixtures",
+  "conformance/fixtures/manager-flows.json#take-and-leave-same-guard",
+]
+
+[[ability]]
+id = "event.leave_impersonation"
+upstream = "Lab404\\Impersonate\\Events\\LeaveImpersonation"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::take_and_leave_same_guard_matches_php_fixtures",
+  "conformance/fixtures/manager-flows.json#take-and-leave-same-guard",
+]
+
+[[ability]]
+id = "listener.clear_on_login_logout"
+upstream = "ImpersonateServiceProvider Login and Logout listeners calling clear()"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::clear_and_login_logout_events_match_php_fixtures",
+  "conformance/fixtures/manager-flows.json#login-event-clears-impersonation",
+  "conformance/fixtures/manager-flows.json#logout-event-clears-impersonation",
+]
+
+# ---------------------------------------------------------------------------
+# HTTP Controller, routes, and middleware
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "controller.take"
+upstream = "ImpersonateController::take($request, $id, $guardName = null)"
 status = "planned"
 core = true
+
+[[ability]]
+id = "controller.leave"
+upstream = "ImpersonateController::leave()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "routes.macro"
+upstream = "Route::impersonate() registering impersonate and impersonate.leave routes"
+status = "planned"
+core = true
+
+[[ability]]
+id = "routes.http_method"
+upstream = "GET /impersonate/take/{id}/{guardName?} and GET /impersonate/leave"
+status = "diverged"
+core = true
+reason = "Built-in impersonation routes register POST endpoints protected by Laravel for Rust's CSRF middleware (PreventRequestForgery) rather than GET endpoints, preventing cross-site requests and link prefetches from triggering identity switches."
+
+[[ability]]
+id = "middleware.protect_from_impersonation"
+upstream = "ProtectFromImpersonation middleware (impersonate.protect)"
+status = "planned"
+core = true
+
+# ---------------------------------------------------------------------------
+# Helpers and Blade directives (src/helpers.php, ImpersonateServiceProvider)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "helper.can_impersonate"
+upstream = "can_impersonate(?string $guard = null): bool"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::model_trait_and_helpers_match_php_fixtures",
+  "conformance/fixtures/model-and-helpers.json#helpers-guest",
+  "conformance/fixtures/model-and-helpers.json#helpers-authenticated-admin",
+  "conformance/fixtures/model-and-helpers.json#helpers-authenticated-member",
+]
+
+[[ability]]
+id = "helper.can_be_impersonated"
+upstream = "can_be_impersonated(Authenticatable $user, ?string $guard = null): bool"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::model_trait_and_helpers_match_php_fixtures",
+  "conformance/fixtures/model-and-helpers.json#helpers-authenticated-admin",
+  "conformance/fixtures/model-and-helpers.json#helpers-while-impersonating",
+]
+
+[[ability]]
+id = "helper.is_impersonating"
+upstream = "is_impersonating(?string $guard = null): bool"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::model_trait_and_helpers_match_php_fixtures",
+  "conformance/fixtures/model-and-helpers.json#helpers-while-impersonating",
+]
+
+[[ability]]
+id = "blade.directives"
+upstream = "@impersonating / @canImpersonate / @canBeImpersonated Blade directives"
+status = "diverged"
+core = false
+reason = "Laravel for Rust does not execute PHP's Blade compiler; applications check impersonation state in Rust handlers or template context using the equivalent helper predicates."
+
+# ---------------------------------------------------------------------------
+# Exceptions (src/Exceptions/*)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "exception.missing_user_provider"
+upstream = "Lab404\\Impersonate\\Exceptions\\MissingUserProvider"
+status = "covered"
+core = false
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::find_user_by_id_matches_php_fixtures",
+  "conformance/fixtures/manager-flows.json#find-user-missing-provider",
+]
+
+[[ability]]
+id = "exception.invalid_user_provider"
+upstream = "Lab404\\Impersonate\\Exceptions\\InvalidUserProvider"
+status = "covered"
+core = false
+tests = [
+  "crates/laravel-rust-impersonate-core/tests/conformance.rs::find_user_by_id_matches_php_fixtures",
+  "conformance/fixtures/manager-flows.json#find-user-invalid-provider",
+]

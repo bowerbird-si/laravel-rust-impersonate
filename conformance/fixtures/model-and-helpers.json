@@ -1,0 +1,73 @@
+{
+    "schema": 1,
+    "cases": [
+        {
+            "id": "trait-defaults-allow-both",
+            "expected": {
+                "can_impersonate": true,
+                "can_be_impersonated": true
+            }
+        },
+        {
+            "id": "trait-lifecycle-and-hooks",
+            "expected": {
+                "admin_can_impersonate": true,
+                "member_can_impersonate": false,
+                "member_can_be_impersonated": true,
+                "protected_can_be_impersonated": false,
+                "before_is_impersonated": false,
+                "leave_when_not_impersonated": null,
+                "impersonate_ok": true,
+                "during_is_impersonated": true,
+                "leave_ok": true,
+                "after_is_impersonated": false
+            }
+        },
+        {
+            "id": "helpers-guest",
+            "expected": {
+                "can_impersonate": false,
+                "can_be_impersonated": false,
+                "is_impersonating": false
+            }
+        },
+        {
+            "id": "helpers-authenticated-admin",
+            "expected": {
+                "can_impersonate": true,
+                "can_impersonate_web": true,
+                "can_impersonate_admin_guard": false,
+                "can_be_impersonated_self": false,
+                "can_be_impersonated_member": true,
+                "can_be_impersonated_protected": false,
+                "is_impersonating": false
+            }
+        },
+        {
+            "id": "helpers-authenticated-member",
+            "expected": {
+                "can_impersonate": false,
+                "can_be_impersonated_admin": true,
+                "is_impersonating": false
+            }
+        },
+        {
+            "id": "helpers-while-impersonating",
+            "expected": {
+                "can_impersonate": false,
+                "can_be_impersonated_member": false,
+                "is_impersonating": true,
+                "is_impersonating_web": true,
+                "is_impersonating_admin_guard": false
+            }
+        },
+        {
+            "id": "blade-directives-compile",
+            "expected": {
+                "impersonating": "<?php if (is_impersonating(\"web\")) : ?> yes <?php endif; ?>",
+                "can_impersonate": "<?php if (can_impersonate(\"web\")) : ?> yes <?php endif; ?>",
+                "can_be_impersonated": "<?php if (can_be_impersonated($user, \"web\")) : ?> yes <?php endif; ?>"
+            }
+        }
+    ]
+}

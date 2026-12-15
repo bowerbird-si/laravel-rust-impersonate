@@ -1,22 +1,26 @@
-# Conformance
+# Conformance oracle
 
-PHP is the oracle. The pinned PHP project in `php/` runs every case in `cases/` through
-lab404/laravel-impersonate and writes the results to `fixtures/`. The Rust tests compare the package's
-output with those fixtures.
+This directory holds the PHP 8.5 oracle for `lab404/laravel-impersonate` 1.7.8 (`0008a39da8914cc946b6a5ed211230708ee736b3`).
 
-```text
-conformance/
-├── cases/       inputs, one case per call or scenario, each with a stable id
-├── php/         the Composer project that pins lab404/laravel-impersonate 1.7.8
-├── fixtures/    PHP's output, generated and committed, with provenance
-└── generate.sh  the regeneration command named in parity.toml
-```
+## Layout
 
-Regenerate in the pinned image (`[environment] image` in `parity.toml`), then compare:
+- `php/composer.json` and `php/composer.lock`: pins `lab404/laravel-impersonate` 1.7.8 and `laravel/framework` 13.
+- `php/generate.php`: boots a deterministic in-memory Laravel application with `ImpersonateServiceProvider` and runs every scenario against synthetic users (`*@example.test`).
+- `generate.sh`: runs `composer install` and `php generate.php`.
+- `fixtures/`: generated JSON fixtures and `manifest.json` provenance. Never edit these files by hand.
+
+## Fixture counting rule
+
+`[fixtures] count` in `parity.toml` equals `total_cases` in `fixtures/manifest.json`: the sum of entries in each fixture file's top-level `cases` array across:
+
+- `config-defaults.json`
+- `manager-flows.json`
+- `controller-and-middleware.json`
+- `model-and-helpers.json`
+
+## Regenerating
 
 ```sh
 scripts/kit parity regenerate
-scripts/kit parity check     # fails if the committed fixtures differ from what PHP generates
+scripts/kit parity check
 ```
-
-Never edit a fixture by hand. The php-parity skill describes cases, diffs and differences from PHP.

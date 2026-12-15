@@ -1,0 +1,41 @@
+{
+    "schema": 1,
+    "cases": [
+        {
+            "id": "config-default-session-key",
+            "key": "session_key",
+            "default": "impersonated_by",
+            "getter": "impersonated_by"
+        },
+        {
+            "id": "config-default-session-guard",
+            "key": "session_guard",
+            "default": "impersonator_guard",
+            "getter": "impersonator_guard"
+        },
+        {
+            "id": "config-default-session-guard-using",
+            "key": "session_guard_using",
+            "default": "impersonator_guard_using",
+            "getter": "impersonator_guard_using"
+        },
+        {
+            "id": "config-default-default-impersonator-guard",
+            "key": "default_impersonator_guard",
+            "default": "web",
+            "getter": "web"
+        },
+        {
+            "id": "config-default-take-redirect-to",
+            "key": "take_redirect_to",
+            "default": "/",
+            "getter": "/"
+        },
+        {
+            "id": "config-default-leave-redirect-to",
+            "key": "leave_redirect_to",
+            "default": "/",
+            "getter": "/"
+        }
+    ]
+}

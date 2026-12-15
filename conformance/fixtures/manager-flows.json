@@ -1,0 +1,357 @@
+{
+    "schema": 1,
+    "cases": [
+        {
+            "id": "find-user-default-guard",
+            "input": {
+                "id": 1,
+                "guard": null
+            },
+            "expected": {
+                "ok": true,
+                "user_id": 1,
+                "name": "Admin User",
+                "table": "users"
+            }
+        },
+        {
+            "id": "find-user-explicit-guard-web",
+            "input": {
+                "id": 2,
+                "guard": "web"
+            },
+            "expected": {
+                "ok": true,
+                "user_id": 2,
+                "name": "Member User",
+                "table": "users"
+            }
+        },
+        {
+            "id": "find-user-explicit-guard-admin",
+            "input": {
+                "id": 3,
+                "guard": "admin"
+            },
+            "expected": {
+                "ok": true,
+                "user_id": 3,
+                "name": "Protected User",
+                "table": "users"
+            }
+        },
+        {
+            "id": "find-user-explicit-guard-otheruser",
+            "input": {
+                "id": 10,
+                "guard": "otheruser"
+            },
+            "expected": {
+                "ok": true,
+                "user_id": 10,
+                "name": "Other Member",
+                "table": "other_users"
+            }
+        },
+        {
+            "id": "find-user-missing-provider",
+            "input": {
+                "id": 1,
+                "guard": "noprovider"
+            },
+            "expected": {
+                "ok": false,
+                "error": "MissingUserProvider",
+                "message": "Missing user provider for guard noprovider"
+            }
+        },
+        {
+            "id": "find-user-invalid-provider",
+            "input": {
+                "id": 1,
+                "guard": "badprovider"
+            },
+            "expected": {
+                "ok": false,
+                "error": "InvalidUserProvider",
+                "message": "Invalid user provider for guard badprovider"
+            }
+        },
+        {
+            "id": "find-user-not-found",
+            "input": {
+                "id": 999,
+                "guard": "web"
+            },
+            "expected": {
+                "ok": false,
+                "error": "UserNotFound"
+            }
+        },
+        {
+            "id": "state-initial-not-impersonating",
+            "expected": {
+                "is_impersonating": false,
+                "impersonator_id": null,
+                "impersonator_found": false,
+                "impersonator_guard": null,
+                "impersonator_guard_using": null,
+                "current_auth_guard": null
+            }
+        },
+        {
+            "id": "current-auth-guard-web",
+            "input": {
+                "logged_in_guard": "web",
+                "user_id": 1
+            },
+            "expected": {
+                "current_auth_guard": "web"
+            }
+        },
+        {
+            "id": "current-auth-guard-admin",
+            "input": {
+                "logged_in_guard": "admin",
+                "user_id": 1
+            },
+            "expected": {
+                "current_auth_guard": "admin"
+            }
+        },
+        {
+            "id": "current-auth-guard-otheruser",
+            "input": {
+                "logged_in_guard": "otheruser",
+                "user_id": 1
+            },
+            "expected": {
+                "current_auth_guard": "otheruser"
+            }
+        },
+        {
+            "id": "take-and-leave-same-guard",
+            "input": {
+                "from_guard": "web",
+                "from_id": 1,
+                "to_guard": "web",
+                "to_id": 2
+            },
+            "expected": {
+                "during": {
+                    "take_ok": true,
+                    "is_impersonating": true,
+                    "current_user_id": 2,
+                    "impersonator_id": 1,
+                    "impersonator_name": "Admin User",
+                    "impersonator_guard": "web",
+                    "impersonator_guard_using": "web",
+                    "session_id_changed_on_take": true,
+                    "events_after_take": [
+                        {
+                            "event": "TakeImpersonation",
+                            "impersonator_id": 1,
+                            "impersonated_id": 2
+                        }
+                    ]
+                },
+                "after_leave": {
+                    "leave_ok": true,
+                    "is_impersonating": false,
+                    "current_user_id": 1,
+                    "impersonator_id": null,
+                    "impersonator_guard": null,
+                    "impersonator_guard_using": null,
+                    "session_id_changed_on_leave": true,
+                    "admin_remember_token": "tok-admin-initial",
+                    "member_remember_token": "tok-member-initial",
+                    "events_after_leave": [
+                        {
+                            "event": "LeaveImpersonation",
+                            "impersonator_id": 1,
+                            "impersonated_id": 2
+                        }
+                    ]
+                }
+            }
+        },
+        {
+            "id": "take-and-leave-null-target-guard",
+            "input": {
+                "from_guard": "web",
+                "from_id": 1,
+                "to_guard": null,
+                "to_id": 2
+            },
+            "expected": {
+                "during": {
+                    "take_ok": true,
+                    "is_impersonating": true,
+                    "current_user_id": 2,
+                    "impersonator_id": 1,
+                    "impersonator_guard": "web",
+                    "impersonator_guard_using": null
+                },
+                "leave_ok": true,
+                "after_user_id": 1,
+                "after_is_impersonating": false
+            }
+        },
+        {
+            "id": "take-and-leave-cross-guard",
+            "input": {
+                "from_guard": "admin",
+                "from_id": 1,
+                "to_guard": "web",
+                "to_id": 2
+            },
+            "expected": {
+                "during": {
+                    "take_ok": true,
+                    "is_impersonating": true,
+                    "admin_guard_checked": false,
+                    "web_guard_checked": true,
+                    "web_user_id": 2,
+                    "impersonator_id": 1,
+                    "impersonator_guard": "admin",
+                    "impersonator_guard_using": "web",
+                    "current_auth_guard": "web"
+                },
+                "after_leave": {
+                    "leave_ok": true,
+                    "is_impersonating": false,
+                    "admin_guard_checked": true,
+                    "web_guard_checked": false,
+                    "admin_user_id": 1
+                }
+            }
+        },
+        {
+            "id": "take-and-leave-different-tables",
+            "input": {
+                "from_guard": "otheruser",
+                "from_id": 1,
+                "to_guard": "web",
+                "to_id": 2
+            },
+            "expected": {
+                "during": {
+                    "take_ok": true,
+                    "web_user_id": 2,
+                    "web_user_table": "users",
+                    "impersonator_id": 1,
+                    "impersonator_name": "Other Admin",
+                    "impersonator_table": "other_users",
+                    "impersonator_guard": "otheruser",
+                    "impersonator_guard_using": "web"
+                },
+                "after_leave": {
+                    "leave_ok": true,
+                    "otheruser_user_id": 1,
+                    "otheruser_table": "other_users",
+                    "web_guard_checked": false
+                }
+            }
+        },
+        {
+            "id": "clear-removes-session-keys",
+            "expected": {
+                "has_session_key": false,
+                "has_session_guard": false,
+                "has_session_guard_using": false,
+                "is_impersonating": false
+            }
+        },
+        {
+            "id": "login-event-clears-impersonation",
+            "expected": {
+                "is_impersonating": false,
+                "has_session_key": false,
+                "has_session_guard": false,
+                "has_session_guard_using": false
+            }
+        },
+        {
+            "id": "logout-event-clears-impersonation",
+            "expected": {
+                "is_impersonating": false,
+                "has_session_key": false,
+                "has_session_guard": false,
+                "has_session_guard_using": false
+            }
+        },
+        {
+            "id": "remember-cookie-preserved-across-take-leave",
+            "input": {
+                "cookie_name": "remember_web_59ba36addc2b2f9401580f014c7f58ea4e30989d",
+                "cookie_value": "1|tok-admin-initial|hash-admin-v1"
+            },
+            "expected": {
+                "saved_in_session": [
+                    "remember_web_59ba36addc2b2f9401580f014c7f58ea4e30989d",
+                    "1|tok-admin-initial|hash-admin-v1"
+                ],
+                "requeued_on_leave": [
+                    {
+                        "name": "remember_web_59ba36addc2b2f9401580f014c7f58ea4e30989d",
+                        "value": "1|tok-admin-initial|hash-admin-v1"
+                    }
+                ],
+                "admin_remember_token": "tok-admin-initial",
+                "member_remember_token": "tok-member-initial"
+            }
+        },
+        {
+            "id": "quiet-login-and-quiet-logout",
+            "expected": {
+                "session_id_changed_on_quiet_login": true,
+                "logged_in_user_id": 1,
+                "logged_out_user_is_null": true,
+                "admin_remember_token_unchanged": true,
+                "dispatched_events": []
+            }
+        },
+        {
+            "id": "redirect-uri",
+            "expected": {
+                "take": "/home",
+                "leave": "/bye"
+            }
+        },
+        {
+            "id": "redirect-back-keyword",
+            "expected": {
+                "take": "back",
+                "leave": "back"
+            }
+        },
+        {
+            "id": "redirect-named-route",
+            "expected": {
+                "take": "https://app.example.test/dashboard",
+                "leave": "https://app.example.test/admin-home"
+            }
+        },
+        {
+            "id": "redirect-leave-session-override",
+            "expected": {
+                "first_read": "https://app.example.test/admin-home",
+                "second_read_after_forget": "/fallback",
+                "session_key_remains": false
+            }
+        },
+        {
+            "id": "custom-session-keys-config",
+            "expected": {
+                "session_key": "custom_by",
+                "session_guard": "custom_guard",
+                "session_guard_using": "custom_guard_using",
+                "default_session_guard": "admin",
+                "stored_impersonator_id": 1,
+                "stored_guard": "admin",
+                "stored_guard_using": "web",
+                "is_impersonating": true
+            }
+        }
+    ]
+}
