@@ -520,3 +520,112 @@ fn cookie_parser_and_config_validation_reject_malformed_inputs() {
             .is_err()
     );
 }
+
+#[test]
+fn take_authorizes_using_guard_and_provider_records_not_caller_structs() {
+    let (mgr, mut auth, mut session, mut cookies, mut events) = setup();
+
+    // Logged in as member #2 (can_impersonate=false in provider), caller passes a forged struct with can_imp=true.
+    auth.standard_login("web", "2", &mut session).unwrap();
+    let forged_actor = TestUser {
+        id: 2,
+        password: "forged".to_owned(),
+        can_imp: true,
+        can_be_imp: true,
+    };
+    let admin = auth.find_user_by_id("web", "1").unwrap();
+    let err = mgr
+        .take(
+            &forged_actor,
+            &admin,
+            Some("web"),
+            &mut auth,
+            &mut session,
+            &mut cookies,
+            &mut events,
+        )
+        .unwrap_err();
+    assert_eq!(err, ImpersonateError::CannotImpersonate);
+
+    // Logged in as admin #1, targeting protected #3 (can_be_imp=false in provider) via forged struct with can_be_imp=true.
+    let mut session = InMemorySession::new("sid-forged-target");
+    let admin = auth.standard_login("web", "1", &mut session).unwrap();
+    let forged_target = TestUser {
+        id: 3,
+        password: "forged".to_owned(),
+        can_imp: true,
+        can_be_imp: true,
+    };
+    let err = mgr
+        .take(
+            &admin,
+            &forged_target,
+            Some("web"),
+            &mut auth,
+            &mut session,
+            &mut cookies,
+            &mut events,
+        )
+        .unwrap_err();
+    assert_eq!(err, ImpersonateError::CannotBeImpersonated);
+    assert!(!mgr.is_impersonating(&session));
+}
+
+#[test]
+fn out_of_band_login_cannot_inherit_leave_restoration_authority() {
+    let (mgr, mut auth, mut session, mut cookies, mut events) = setup();
+    let admin = auth.standard_login("web", "1", &mut session).unwrap();
+    let member = auth.find_user_by_id("web", "2").unwrap();
+    mgr.take(
+        &admin,
+        &member,
+        Some("web"),
+        &mut auth,
+        &mut session,
+        &mut cookies,
+        &mut events,
+    )
+    .unwrap();
+
+    // Simulate an out-of-band login switching the active user to user #3 without clearing impersonation keys.
+    auth.standard_login("web", "3", &mut session).unwrap();
+
+    let err = mgr
+        .leave(&mut auth, &mut session, &mut cookies, &mut events)
+        .unwrap_err();
+    assert_eq!(err, ImpersonateError::ImpersonatorCredentialChanged);
+    assert!(!mgr.has_any_impersonation_state(&session));
+    assert!(auth.current_user("web", &session).unwrap().is_none());
+}
+
+#[test]
+fn partial_or_null_impersonation_session_state_fails_closed() {
+    let (mgr, mut auth, mut session, mut cookies, mut events) = setup();
+    let admin = auth.standard_login("web", "1", &mut session).unwrap();
+    let member = auth.find_user_by_id("web", "2").unwrap();
+
+    // Null marker left in session_guard_using or orphaned binding/remember key.
+    session.put(mgr.get_session_guard_using(), Value::Null);
+    assert!(mgr.has_any_impersonation_state(&session));
+    assert!(!mgr.allow_protected_access(&session));
+
+    let take_err = mgr
+        .take(
+            &admin,
+            &member,
+            Some("web"),
+            &mut auth,
+            &mut session,
+            &mut cookies,
+            &mut events,
+        )
+        .unwrap_err();
+    assert!(matches!(take_err, ImpersonateError::InvalidSessionState { .. }));
+
+    let leave_err = mgr
+        .leave(&mut auth, &mut session, &mut cookies, &mut events)
+        .unwrap_err();
+    assert!(matches!(leave_err, ImpersonateError::InvalidSessionState { .. }));
+    assert!(!mgr.has_any_impersonation_state(&session));
+    assert!(auth.current_user("web", &session).unwrap().is_none());
+}

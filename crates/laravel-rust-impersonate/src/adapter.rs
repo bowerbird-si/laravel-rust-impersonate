@@ -11,7 +11,7 @@ use laravel::cookie::Cookie;
 use laravel::event;
 use laravel::http::{Redirect, Request};
 use laravel::session::Session;
-use laravel_rust_impersonate_core::manager::compute_credential_binding;
+use laravel_rust_impersonate_core::manager::{compute_credential_binding, is_valid_hex_digest};
 use laravel_rust_impersonate_core::traits::RouteResolver;
 use laravel_rust_impersonate_core::{
     Impersonatable, ImpersonateConfig, ImpersonateError, LeaveImpersonation, RedirectTarget,
@@ -271,6 +271,17 @@ impl LaravelImpersonate {
         parse_redirect_target(&raw, &self.routes)
     }
 
+    /// Returns `true` if any impersonation session key (including null markers, credential
+    /// binding, or saved remember cookie) exists in `session`.
+    #[must_use]
+    pub fn has_any_impersonation_state(&self, session: &Session) -> bool {
+        session.exists(&self.config.session_key)
+            || session.exists(&self.config.session_guard)
+            || session.exists(&self.config.session_guard_using)
+            || session.exists(&self.credential_binding_key())
+            || session.exists(&self.config.remember_cookie_prefix)
+    }
+
     /// Starts impersonating the user identified by `target_id` on `auth` and `session`
     /// (PHP `ImpersonateManager::take` + `ImpersonateController::take` checks).
     ///
@@ -304,6 +315,11 @@ impl LaravelImpersonate {
     {
         if self.is_impersonating(session) {
             return Err(ImpersonateError::AlreadyImpersonating);
+        }
+        if self.has_any_impersonation_state(session) {
+            return Err(ImpersonateError::InvalidSessionState {
+                reason: "partial impersonation session state present".to_owned(),
+            });
         }
 
         let from = auth
@@ -353,8 +369,9 @@ impl LaravelImpersonate {
         let saved_remember = find_remember_cookie(request_cookies, &self.config.remember_cookie_prefix);
 
         let from_id = from.impersonate_id();
+        let to_id = to.impersonate_id();
         let from_pw = effective_password_hash(&from);
-        let binding = compute_credential_binding(&current_guard, &from_id, from_pw);
+        let binding = compute_credential_binding(&current_guard, &from_id, from_pw, &effective_guard, &to_id);
         let sid_before = session.id();
 
         session.put(&self.config.session_key, &from_id);
@@ -415,7 +432,7 @@ impl LaravelImpersonate {
         U: Authenticatable + Impersonatable,
         P: UserProvider<User = U>,
     {
-        if !self.is_impersonating(session) {
+        if !self.has_any_impersonation_state(session) {
             return Err(ImpersonateError::NotImpersonating);
         }
 
@@ -442,11 +459,11 @@ impl LaravelImpersonate {
 
         let Some(stored_binding) = session
             .get::<String>(&self.credential_binding_key())
-            .filter(|s| !s.is_empty())
+            .filter(|s| is_valid_hex_digest(s))
         else {
             self.fail_closed(session);
             return Err(ImpersonateError::InvalidSessionState {
-                reason: "missing credential binding".to_owned(),
+                reason: "missing or malformed credential binding".to_owned(),
             });
         };
 
@@ -461,7 +478,12 @@ impl LaravelImpersonate {
             .get_impersonator_guard_using_name(session)
             .unwrap_or_else(|| self.config.default_impersonator_guard.clone());
 
-        let impersonated = auth.user().await.ok().flatten();
+        let Some(impersonated) = auth.user().await.ok().flatten() else {
+            self.fail_closed(session);
+            return Err(ImpersonateError::InvalidSessionState {
+                reason: "no active impersonated user on target guard".to_owned(),
+            });
+        };
 
         let impersonator = match provider.find(&impersonator_id).await {
             Ok(Some(user)) => user,
@@ -481,6 +503,8 @@ impl LaravelImpersonate {
             &impersonator_guard,
             &impersonator_id_str,
             effective_password_hash(&impersonator),
+            &target_guard,
+            &impersonated.impersonate_id(),
         );
         if !bool::from(stored_binding.as_bytes().ct_eq(expected_binding.as_bytes())) {
             self.fail_closed(session);
@@ -509,7 +533,7 @@ impl LaravelImpersonate {
 
         self.clear(session);
 
-        let ev = LeaveImpersonation::new(impersonator, impersonated, impersonator_guard, target_guard);
+        let ev = LeaveImpersonation::new(impersonator, Some(impersonated), impersonator_guard, target_guard);
         event::dispatch(ev.clone())
             .await
             .map_err(|e| ImpersonateError::Storage(e.to_string()))?;

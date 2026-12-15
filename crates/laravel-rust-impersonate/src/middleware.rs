@@ -39,13 +39,14 @@ impl Middleware for ProtectFromImpersonation {
         let session = request.session()?;
 
         let is_imp = if let Some(ref cfg) = self.config {
-            LaravelImpersonate::with_config(cfg.clone())
-                .map_err(crate::adapter::into_laravel_error)?
-                .is_impersonating(session)
+            let svc =
+                LaravelImpersonate::with_config(cfg.clone()).map_err(crate::adapter::into_laravel_error)?;
+            svc.is_impersonating(session) || svc.has_any_impersonation_state(session)
         } else if let Ok(service) = container::resolve::<LaravelImpersonate>().await {
-            service.is_impersonating(session)
+            service.is_impersonating(session) || service.has_any_impersonation_state(session)
         } else {
-            LaravelImpersonate::new().is_impersonating(session)
+            let svc = LaravelImpersonate::new();
+            svc.is_impersonating(session) || svc.has_any_impersonation_state(session)
         };
 
         if is_imp {

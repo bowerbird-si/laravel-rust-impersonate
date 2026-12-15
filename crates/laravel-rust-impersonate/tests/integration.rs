@@ -693,6 +693,29 @@ async fn controller_leave_refuses_invalid_tampered_and_password_changed_sessions
     merge_cookies(&mut jar3, &deleted_leave);
     let after_deleted = apply_cookies(app3.get("/whoami"), &jar3).await;
     assert_eq!(parse_kv(&after_deleted.text())["uid"], "0");
+
+    // Out-of-band login to user #3 during impersonation of #2 cannot leave into admin #1
+    let users4 = TestUsers::seeded();
+    let app4 = build_app(
+        users4,
+        ImpersonateConfig::default(),
+        NamedRouteTable::new(),
+        RecordedEvents::default(),
+    );
+    let mut jar4 = HashMap::new();
+    let l4 = app4.post("/test-login/1").await;
+    merge_cookies(&mut jar4, &l4);
+    let t4 = apply_cookies(app4.post("/impersonate/take/2"), &jar4).await;
+    t4.assert_status(302);
+    merge_cookies(&mut jar4, &t4);
+    let oob = apply_cookies(app4.post("/test-login/3"), &jar4).await;
+    oob.assert_ok();
+    merge_cookies(&mut jar4, &oob);
+    let oob_leave = apply_cookies(app4.post("/impersonate/leave"), &jar4).await;
+    oob_leave.assert_status(403);
+    merge_cookies(&mut jar4, &oob_leave);
+    let after_oob = apply_cookies(app4.get("/whoami"), &jar4).await;
+    assert_eq!(parse_kv(&after_oob.text())["uid"], "0");
 }
 
 #[tokio::test]

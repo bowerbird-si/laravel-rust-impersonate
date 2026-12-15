@@ -170,20 +170,39 @@ impl ImpersonateManager {
         Ok(None)
     }
 
+    /// Returns `true` if any impersonation session key (including null markers, credential
+    /// binding, or saved remember cookie) is present in `session`.
+    #[must_use]
+    pub fn has_any_impersonation_state(&self, session: &dyn SessionStore) -> bool {
+        let binding = self.credential_binding_key();
+        let keys = session.keys();
+        keys.iter().any(|k| {
+            k == &self.config.session_key
+                || k == &self.config.session_guard
+                || k == &self.config.session_guard_using
+                || k == &binding
+                || k == &self.config.remember_cookie_prefix
+        })
+    }
+
     /// Starts impersonating `to` as `from` on `guard_name` (or the default guard if `None`)
     /// (PHP `ImpersonateManager::take($from, $to, $guardName)`).
     ///
     /// Unlike PHP where policy checks live only in the HTTP controller, this method enforces
-    /// every security invariant directly:
+    /// every security invariant directly using the authoritative guard-loaded actor and
+    /// provider-loaded target:
     ///
-    /// - Refuses nested impersonation (`AlreadyImpersonating`).
+    /// - Refuses nested impersonation (`AlreadyImpersonating`) or partial/corrupted state
+    ///   (`InvalidSessionState`).
     /// - Requires an authenticated guard whose active user matches `from` (`Unauthenticated` /
-    ///   `ActorMismatch`).
+    ///   `ActorMismatch`) and authorizes using that guard-loaded actor.
+    /// - Reloads the target from the target guard's provider and authorizes that loaded record.
     /// - Refuses self-impersonation on the same guard (`SelfImpersonation`).
-    /// - Enforces both `from.can_impersonate()` and `to.can_be_impersonated()`.
+    /// - Enforces both `can_impersonate()` and `can_be_impersonated()`.
     /// - Regenerates the session ID to prevent session fixation.
     /// - Preserves any `remember_web*` cookie in the session without mutating DB remember tokens.
-    /// - Binds the impersonator's credential digest into the session for `leave()` verification.
+    /// - Binds `(impersonator_guard, impersonator_id, password_hash, target_guard, target_id)`
+    ///   into the session for `leave()` verification.
     /// - Dispatches [`TakeImpersonation`] without firing a standard `Login` event.
     ///
     /// # Errors
@@ -201,12 +220,17 @@ impl ImpersonateManager {
         cookies: &mut dyn CookieStore,
         events: &mut dyn EventSink<U>,
     ) -> Result<(), ImpersonateError> {
-        // 1. Refuse nested impersonation.
+        // 1. Refuse nested impersonation or partial/corrupted impersonation keys.
         if self.is_impersonating(session) {
             return Err(ImpersonateError::AlreadyImpersonating);
         }
+        if self.has_any_impersonation_state(session) {
+            return Err(ImpersonateError::InvalidSessionState {
+                reason: "partial impersonation session state present".to_owned(),
+            });
+        }
 
-        // 2. Require an authenticated guard and verify the actor matches the logged-in user.
+        // 2. Require an authenticated guard and verify the actor matches the guard-loaded user.
         let current_guard = self
             .get_current_auth_guard_name(auth, session)?
             .ok_or(ImpersonateError::Unauthenticated)?;
@@ -222,16 +246,23 @@ impl ImpersonateManager {
         let effective_target_guard = explicit_guard.unwrap_or_else(|| auth.default_guard()).to_owned();
         auth.validate_guard_provider(&effective_target_guard)?;
 
-        // 4. Refuse self-impersonation on the same guard.
-        if from.impersonate_id() == to.impersonate_id() && current_guard == effective_target_guard {
+        // 4. Refuse self-impersonation and enforce actor policy before loading target.
+        let requested_to_id = to.impersonate_id();
+        if active_user.impersonate_id() == requested_to_id && current_guard == effective_target_guard {
             return Err(ImpersonateError::SelfImpersonation);
         }
-
-        // 5. Enforce both policy hooks on every take.
-        if !from.can_impersonate() {
+        if !active_user.can_impersonate() {
             return Err(ImpersonateError::CannotImpersonate);
         }
-        if !to.can_be_impersonated() {
+
+        // 5. Load authoritative target record from the target guard's provider.
+        let resolved_to = auth.find_user_by_id(&effective_target_guard, &requested_to_id)?;
+        if active_user.impersonate_id() == resolved_to.impersonate_id()
+            && current_guard == effective_target_guard
+        {
+            return Err(ImpersonateError::SelfImpersonation);
+        }
+        if !resolved_to.can_be_impersonated() {
             return Err(ImpersonateError::CannotBeImpersonated);
         }
 
@@ -247,9 +278,16 @@ impl ImpersonateManager {
             cookies.forget_cookie(&record.name);
         }
 
-        // 8. Record impersonation metadata and credential binding in the session.
-        let from_id = from.impersonate_id();
-        let binding = compute_credential_binding(&current_guard, &from_id, from.auth_password_hash());
+        // 8. Record impersonation metadata and credential + target binding in the session.
+        let from_id = active_user.impersonate_id();
+        let to_id = resolved_to.impersonate_id();
+        let binding = compute_credential_binding(
+            &current_guard,
+            &from_id,
+            active_user.auth_password_hash(),
+            &effective_target_guard,
+            &to_id,
+        );
         session.put(&self.config.session_key, Value::String(from_id));
         session.put(&self.config.session_guard, Value::String(current_guard.clone()));
         session.put(
@@ -264,8 +302,8 @@ impl ImpersonateManager {
             session.put(&self.config.remember_cookie_prefix, record.to_session_value());
         }
 
-        // 9. Quietly log in as the target user; roll back impersonation keys on failure.
-        if let Err(err) = auth.quiet_login(&effective_target_guard, to, session) {
+        // 9. Quietly log in as the provider-loaded target user; roll back on failure.
+        if let Err(err) = auth.quiet_login(&effective_target_guard, &resolved_to, session) {
             self.clear(session);
             return Err(err);
         }
@@ -280,8 +318,8 @@ impl ImpersonateManager {
 
         // 11. Dispatch TakeImpersonation event (never Login).
         events.dispatch_take(TakeImpersonation::new(
-            from.clone(),
-            to.clone(),
+            active_user,
+            resolved_to,
             current_guard,
             effective_target_guard,
         ));
@@ -309,7 +347,7 @@ impl ImpersonateManager {
         cookies: &mut dyn CookieStore,
         events: &mut dyn EventSink<U>,
     ) -> Result<(), ImpersonateError> {
-        if !self.is_impersonating(session) {
+        if !self.has_any_impersonation_state(session) {
             return Err(ImpersonateError::NotImpersonating);
         }
 
@@ -330,11 +368,11 @@ impl ImpersonateManager {
         let Some(stored_binding) = session
             .get(&self.credential_binding_key())
             .and_then(|v| v.as_str().map(str::to_owned))
-            .filter(|s| !s.is_empty())
+            .filter(|s| is_valid_hex_digest(s))
         else {
             self.fail_closed_leave(auth, session, cookies);
             return Err(ImpersonateError::InvalidSessionState {
-                reason: "missing credential binding".to_owned(),
+                reason: "missing or malformed credential binding".to_owned(),
             });
         };
 
@@ -344,7 +382,12 @@ impl ImpersonateManager {
             .unwrap_or_else(|| auth.default_guard())
             .to_owned();
 
-        let impersonated = auth.current_user(&effective_using, session).ok().flatten();
+        let Some(impersonated) = auth.current_user(&effective_using, session).ok().flatten() else {
+            self.fail_closed_leave(auth, session, cookies);
+            return Err(ImpersonateError::InvalidSessionState {
+                reason: "no active impersonated user on target guard".to_owned(),
+            });
+        };
 
         let impersonator = match auth.find_user_by_id(&impersonator_guard, &impersonator_id) {
             Ok(user) => user,
@@ -354,11 +397,13 @@ impl ImpersonateManager {
             }
         };
 
-        // Constant-time verification that the impersonator's credentials have not changed.
+        // Constant-time verification binding impersonator credentials AND active impersonated target.
         let expected_binding = compute_credential_binding(
             &impersonator_guard,
             &impersonator_id,
             impersonator.auth_password_hash(),
+            &effective_using,
+            &impersonated.impersonate_id(),
         );
         let matches = bool::from(stored_binding.as_bytes().ct_eq(expected_binding.as_bytes()));
         if !matches {
@@ -404,7 +449,7 @@ impl ImpersonateManager {
 
         events.dispatch_leave(LeaveImpersonation::new(
             impersonator,
-            impersonated,
+            Some(impersonated),
             impersonator_guard,
             effective_using,
         ));
@@ -538,10 +583,11 @@ impl ImpersonateManager {
     }
 
     /// Returns `true` if a request may proceed through `ProtectFromImpersonation`, or `false`
-    /// if it must be blocked because the session is currently impersonating.
+    /// if it must be blocked because the session is currently impersonating or has partial
+    /// impersonation state.
     #[must_use]
     pub fn allow_protected_access(&self, session: &dyn SessionStore) -> bool {
-        !self.is_impersonating(session)
+        !self.is_impersonating(session) && !self.has_any_impersonation_state(session)
     }
 
     fn resolve_helper_guard<U: Impersonatable>(
@@ -570,20 +616,48 @@ impl ImpersonateManager {
     }
 }
 
-/// Computes a deterministic SHA-256 hex digest binding `(guard, impersonator_id, password_hash)`.
+/// Computes a deterministic SHA-256 hex digest binding
+/// `(impersonator_guard, impersonator_id, impersonator_password_hash, target_guard, target_id)`.
 ///
-/// The raw password hash is never written to the session under a second key.
+/// Each field is length-prefixed so arbitrary delimiters cannot collide, and `None` vs `Some("")`
+/// password hashes are explicitly distinguished. The raw password hash is never written to the
+/// session under a second key.
 #[must_use]
-pub fn compute_credential_binding(guard: &str, impersonator_id: &str, password_hash: Option<&str>) -> String {
+pub fn compute_credential_binding(
+    impersonator_guard: &str,
+    impersonator_id: &str,
+    impersonator_password_hash: Option<&str>,
+    target_guard: &str,
+    target_id: &str,
+) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"impersonate-cred-v1\0");
-    hasher.update(guard.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(impersonator_id.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(password_hash.unwrap_or("").as_bytes());
+    hasher.update(b"impersonate-cred-v2");
+    update_len_prefixed(&mut hasher, impersonator_guard.as_bytes());
+    update_len_prefixed(&mut hasher, impersonator_id.as_bytes());
+    match impersonator_password_hash {
+        Some(h) => {
+            hasher.update([1u8]);
+            update_len_prefixed(&mut hasher, h.as_bytes());
+        }
+        None => {
+            hasher.update([0u8]);
+        }
+    }
+    update_len_prefixed(&mut hasher, target_guard.as_bytes());
+    update_len_prefixed(&mut hasher, target_id.as_bytes());
     let digest = hasher.finalize();
     hex_encode(&digest)
+}
+
+fn update_len_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
+    hasher.update((bytes.len() as u64).to_be_bytes());
+    hasher.update(bytes);
+}
+
+/// Returns `true` if `s` is a valid 64-character lowercase hex SHA-256 digest.
+#[must_use]
+pub fn is_valid_hex_digest(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

@@ -178,7 +178,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-rust-impersonate/blob/ma
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-28 tests · 54 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
+31 tests · 54 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
