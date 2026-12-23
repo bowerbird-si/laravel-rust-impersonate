@@ -87,7 +87,7 @@ fn routes(route: &mut Router) {
 
 ### 2. Handler-addressed routes instead of PHP route names (`routes.macro`)
 
-`route.impersonate::<U, P>()` mounts the same paths (`/impersonate/take/{id}/{guard_name?}` and `/impersonate/leave`), addressed via the exported `take_handler` and `leave_handler` functions rather than PHP string route names (`impersonate`, `impersonate.leave`), because Laravel for Rust 0.3 identifies routes by handler function.
+`route.impersonate::<U, P>()` mounts the same paths (`/impersonate/take/{id}/{guard_name?}` and `/impersonate/leave`), addressed via the exported `take_handler` and `leave_handler` functions rather than PHP string route names (`impersonate`, `impersonate.leave`), because Laravel for Rust 0.5 identifies routes by handler function.
 
 ### 3. Policy, single-use grant, and credential checks enforced inside the manager (`manager.take.policy_enforcement`)
 
@@ -110,5 +110,5 @@ Laravel for Rust does not run PHP's Blade compiler. Pass the booleans returned b
 - **Server-side session driver required:** Laravel for Rust defaults to `SESSION_DRIVER=cookie`. Set `SESSION_DRIVER` to `file`, `database`, `redis`, or `memory` (in tests); `cookie` is rejected with `UnsupportedSessionDriver`.
 - **Register `ImpersonateServiceProvider`:** Built-in routes and `ProtectFromImpersonation` fail closed with `500` if `ImpersonateServiceProvider` is not registered, rather than silently falling back to default session keys or unshared grant stores.
 - **Standard login/logout hooks:** Call `on_real_login(&session).await` and `on_real_logout(&session).await` in your login and logout handlers to revoke grants on the container-registered service and clear impersonation metadata immediately.
-- **Single session guard in `laravel-rust` 0.3:** `laravel-rust` 0.3 registers one session guard (`_auth.web`). The adapter fails closed with `MissingUserProvider` if a route passes an unrecognized guard name. Applications that need multiple distinct session guards can use `laravel-rust-impersonate-core` directly.
+- **Single session guard in `laravel-rust` 0.5:** `laravel-rust` 0.5 registers one session guard (`_auth.web`). The adapter fails closed with `MissingUserProvider` if a route passes an unrecognized guard name. Applications that need multiple distinct session guards can use `laravel-rust-impersonate-core` directly.
 - **Strict redirect validation:** External URLs (`https://other.example`) and protocol-relative paths (`//other.example`) are rejected by `ImpersonateConfig::validate()` and `parse_redirect_target`. Use relative paths starting with `/` or register allowed route names in `NamedRouteTable`.

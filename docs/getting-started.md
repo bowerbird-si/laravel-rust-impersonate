@@ -5,7 +5,7 @@ Install `laravel-rust-impersonate`, implement the `Impersonatable` policy trait 
 ## Prerequisites
 
 - Rust 1.99 or newer (edition 2024)
-- A Laravel for Rust 0.4 application with a **server-side session driver** (`SESSION_DRIVER=file`, `database`, `redis`, `memory`, or a custom store — the stateless `cookie` driver is rejected), a session guard configured via `with_auth`, and routes in the `web` group (`EncryptCookies`, `StartSession`, and `PreventRequestForgery`)
+- A Laravel for Rust 0.5 application with a **server-side session driver** (`SESSION_DRIVER=file`, `database`, `redis`, `memory`, or a custom store — the stateless `cookie` driver is rejected), a session guard configured via `with_auth`, and routes in the `web` group (`EncryptCookies`, `StartSession`, and `PreventRequestForgery`)
 
 ## Install
 
@@ -13,8 +13,8 @@ Add `laravel-rust` and `laravel-rust-impersonate` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-laravel-rust = "0.4"
-laravel-rust-impersonate = "0.2"
+laravel-rust = "0.5"
+laravel-rust-impersonate = "0.3"
 ```
 
 If you need impersonation logic without Laravel for Rust, depend directly on `laravel-rust-impersonate-core` from the same repository.

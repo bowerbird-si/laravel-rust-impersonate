@@ -2,7 +2,7 @@
 
 Rust port of [`lab404/laravel-impersonate`](https://github.com/404labfr/laravel-impersonate): user impersonation with policy hooks, guard switching, events, routes, and protection middleware.
 
-The package ships a framework-free core crate (`laravel-rust-impersonate-core`) for multi-guard session management and a Laravel for Rust 0.4 adapter (`laravel-rust-impersonate`) wired into `Auth`, `Session`, `Event`, `Router`, and `PreventRequestForgery`.
+The package ships a framework-free core crate (`laravel-rust-impersonate-core`) for multi-guard session management and a Laravel for Rust 0.5 adapter (`laravel-rust-impersonate`) wired into `Auth`, `Session`, `Event`, `Router`, and `PreventRequestForgery`.
 
 | If you want to… | Read |
 | --- | --- |
