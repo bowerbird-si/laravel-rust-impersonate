@@ -1887,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-rust-impersonate"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "laravel-rust",
  "laravel-rust-impersonate-core",
@@ -1900,7 +1900,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-rust-impersonate-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "getrandom 0.3.4",
  "serde",

@@ -5,6 +5,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-29
+
 ### Changed
 
 - Updated documentation and `parity.toml` to reflect that Laravel for Rust dispatches `auth::events::LoggedIn` and `LoggedOut` (with successful `take` and `leave` emitting `LoggedIn` and no `LoggedOut`), explain why `on_real_login` and `on_real_logout` remain explicit hooks, and warn against clearing impersonation from a `LoggedIn` listener.
