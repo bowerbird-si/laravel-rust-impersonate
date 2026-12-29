@@ -99,7 +99,9 @@ fn routes(route: &mut Router) {
 
 ### 5. Explicit login/logout hooks and Rust service-provider wiring (`listener.clear_on_login_logout`, `service_provider.*`)
 
-Laravel for Rust 0.3 does not yet fire built-in `Login`/`Logout` events, uses typed container resolution (`ImpersonateServiceProvider` + `container::resolve::<LaravelImpersonate>()`) instead of a string `'impersonate'` facade alias or published PHP config file, and already performs quiet session login without replacing the auth driver. Call `on_real_login(&session).await` and `on_real_logout(&session).await` in your standard auth handlers; single-use grants bound to the post-`take` session ID also prevent out-of-band logins from inheriting restoration authority even if a hook is missed.
+Laravel for Rust emits `laravel::auth::events::LoggedIn` and `laravel::auth::events::LoggedOut` from `Auth::login`, `Auth::attempt`, and `logout`, uses typed container resolution (`ImpersonateServiceProvider` + `container::resolve::<LaravelImpersonate>()`) instead of a string `'impersonate'` facade alias or published PHP config file, and does not provide `quietLogin` / `quietLogout` hooks on its session guard. As a result, `take` and `leave` also emit `LoggedIn` (a difference from PHP, which suppresses auth events via `quietLogin` and `quietLogout`).
+
+Because of that, this package keeps `on_real_login(&session).await` and `on_real_logout(&session).await` explicit rather than registering framework `LoggedIn`/`LoggedOut` listeners. **Do not clear impersonation from a `LoggedIn` or `LoggedOut` listener**, as it would also run for `take` and `leave` and disrupt the impersonation transition. Call `on_real_login(&session).await` and `on_real_logout(&session).await` in your standard auth handlers; single-use grants bound to the post-`take` session ID also prevent a separate login or logout from inheriting restoration authority even without the hooks.
 
 ### 6. Helper functions instead of Blade directives (`blade.directives`)
 

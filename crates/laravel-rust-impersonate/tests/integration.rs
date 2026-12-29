@@ -1381,3 +1381,122 @@ async fn top_level_hooks_revoke_registered_grant_and_missing_fingerprint_and_fai
     check_res.assert_ok();
     assert_eq!(check_res.text(), "cache-cleared");
 }
+
+#[tokio::test]
+async fn take_and_leave_emit_framework_logged_in_events_alongside_impersonation_events() {
+    use laravel::auth::events::{LoggedIn, LoggedOut};
+
+    let users = TestUsers::seeded();
+    let events_log = RecordedEvents::default();
+    let login_log = events_log.clone();
+    let logout_log = events_log.clone();
+    let take_log = events_log.clone();
+    let leave_log = events_log.clone();
+
+    let app = Application::configure()
+        .replace_env(test_env())
+        .with_providers(|providers| {
+            providers.add(ImpersonateServiceProvider::new());
+        })
+        .with_services(move |services| {
+            services.instance(users.clone());
+        })
+        .with_auth(|auth, _| {
+            auth.session::<TestUsers>();
+        })
+        .with_events(move |events, _| {
+            let login_log = login_log.clone();
+            events.listen(move |ev: Event<LoggedIn<TestUser>>| {
+                let login_log = login_log.clone();
+                async move {
+                    login_log
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push(format!("logged_in:{}:remember={}", ev.user.id, ev.remember));
+                }
+            });
+            let logout_log = logout_log.clone();
+            events.listen(move |ev: Event<LoggedOut<TestUser>>| {
+                let logout_log = logout_log.clone();
+                async move {
+                    logout_log
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push(format!("logged_out:{}", ev.user.id));
+                }
+            });
+            let take_log = take_log.clone();
+            events.listen(move |ev: Event<TakeImpersonation<TestUser>>| {
+                let take_log = take_log.clone();
+                async move {
+                    take_log
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push(format!("take:{}:{}", ev.impersonator.id, ev.impersonated.id));
+                }
+            });
+            let leave_log = leave_log.clone();
+            events.listen(move |ev: Event<LeaveImpersonation<TestUser>>| {
+                let leave_log = leave_log.clone();
+                async move {
+                    leave_log.0.lock().unwrap().push(format!(
+                        "leave:{}:{}",
+                        ev.impersonator.id,
+                        ev.impersonated.as_ref().map_or(0, |u| u.id)
+                    ));
+                }
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                app_routes(route);
+                route.post("/test-logout", |auth: Auth<TestUser>| async move {
+                    auth.logout().await?;
+                    Ok::<_, laravel::Error>("logged-out")
+                });
+            });
+        })
+        .create();
+
+    let mut jar = HashMap::new();
+
+    // 1. Standard login emits LoggedIn for the impersonator.
+    let login = app.post("/test-login/1").await;
+    login.assert_ok();
+    merge_cookies(&mut jar, &login);
+    assert_eq!(
+        std::mem::take(&mut *events_log.0.lock().unwrap()),
+        vec!["logged_in:1:remember=false".to_owned()]
+    );
+
+    // 2. Taking impersonation emits framework LoggedIn for the target followed by TakeImpersonation
+    //    (and no LoggedOut).
+    let take = apply_cookies(app.post("/impersonate/take/2"), &jar).await;
+    take.assert_status(302);
+    merge_cookies(&mut jar, &take);
+    assert_eq!(
+        std::mem::take(&mut *events_log.0.lock().unwrap()),
+        vec!["logged_in:2:remember=false".to_owned(), "take:1:2".to_owned(),]
+    );
+
+    // 3. Leaving impersonation emits framework LoggedIn for the restored impersonator followed by
+    //    LeaveImpersonation (and no LoggedOut).
+    let leave = apply_cookies(app.post("/impersonate/leave"), &jar).await;
+    leave.assert_status(302);
+    merge_cookies(&mut jar, &leave);
+    assert_eq!(
+        std::mem::take(&mut *events_log.0.lock().unwrap()),
+        vec!["logged_in:1:remember=false".to_owned(), "leave:1:2".to_owned(),]
+    );
+
+    // 4. A standard logout emits framework LoggedOut.
+    let logout = apply_cookies(app.post("/test-logout"), &jar).await;
+    logout.assert_ok();
+    assert_eq!(
+        std::mem::take(&mut *events_log.0.lock().unwrap()),
+        vec!["logged_out:1".to_owned()]
+    );
+}

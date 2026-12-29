@@ -378,12 +378,13 @@ id = "listener.clear_on_login_logout"
 upstream = "ImpersonateServiceProvider Login and Logout listeners calling clear()"
 status = "diverged"
 core = true
-reason = "Laravel for Rust 0.3 does not yet emit built-in Login/Logout framework events, so applications call on_real_login(&session) and on_real_logout(&session) from their authentication handlers. As defense in depth, single-use restoration grants are also bound to the post-take session ID so an out-of-band login or logout cannot inherit restoration authority even if the manual hook is omitted."
+reason = "Laravel for Rust emits auth::events::LoggedIn and LoggedOut on Auth::login, Auth::attempt, and logout, including when take and leave switch users (unlike PHP, the framework has no quietLogin/quietLogout). Because a LoggedIn or LoggedOut listener that clears impersonation would also run during take and leave, applications call on_real_login(&session) and on_real_logout(&session) explicitly in their real authentication handlers instead of attaching a listener. As defense in depth, single-use restoration grants are bound to the post-take session ID so a separate login or logout cannot inherit restoration authority even without the hooks."
 tests = [
   "crates/laravel-rust-impersonate-core/tests/conformance.rs::clear_and_login_logout_events_match_php_fixtures",
   "crates/laravel-rust-impersonate-core/tests/security.rs::out_of_band_same_target_relogin_cannot_inherit_restoration_authority",
   "crates/laravel-rust-impersonate/tests/integration.rs::helpers_and_real_login_logout_clear_work_end_to_end",
   "crates/laravel-rust-impersonate/tests/integration.rs::same_target_relogin_and_recaller_only_session_cannot_leave",
+  "crates/laravel-rust-impersonate/tests/integration.rs::take_and_leave_emit_framework_logged_in_events_alongside_impersonation_events",
   "conformance/fixtures/manager-flows.json#login-event-clears-impersonation",
   "conformance/fixtures/manager-flows.json#logout-event-clears-impersonation",
 ]
@@ -544,9 +545,10 @@ id = "service_provider.session_driver_extension"
 upstream = "ImpersonateServiceProvider::registerAuthDriver() replacing Laravel's 'session' auth driver with SessionGuard"
 status = "diverged"
 core = false
-reason = "Laravel for Rust 0.3's Auth::login(&user).remember(false) already regenerates the session without emitting a Login event or mutating remember_token, so no framework session-driver monkey-patch is needed; laravel-rust-impersonate-core provides AuthGuards::quiet_login/quiet_logout for custom guards, and the stateless cookie session driver is explicitly rejected."
+reason = "Laravel for Rust does not expose a replaceable session auth driver with quietLogin/quietLogout; take and leave use Auth::login(&user).remember(false), which regenerates the session without mutating remember_token but still emits auth::events::LoggedIn (a difference from PHP). Applications must not clear impersonation from a LoggedIn or LoggedOut listener; laravel-rust-impersonate-core provides AuthGuards::quiet_login/quiet_logout for custom guards, and the stateless cookie session driver is explicitly rejected."
 tests = [
   "crates/laravel-rust-impersonate/tests/integration.rs::controller_take_and_leave_regenerate_session_and_dispatch_events",
+  "crates/laravel-rust-impersonate/tests/integration.rs::take_and_leave_emit_framework_logged_in_events_alongside_impersonation_events",
   "crates/laravel-rust-impersonate/tests/integration.rs::cookie_session_driver_is_rejected_for_impersonation",
 ]
 
