@@ -200,7 +200,8 @@ fn build_app(
 ) -> Application {
     let provider = ImpersonateServiceProvider::with_config(config)
         .unwrap()
-        .with_routes(routes_table);
+        .with_routes(routes_table)
+        .with_provider::<TestUsers>();
 
     let take_log = events_log.clone();
     let leave_log = events_log;
@@ -250,6 +251,18 @@ fn app_routes(route: &mut Router) {
     route.impersonate::<TestUser, TestUsers>();
 
     route.post("/test-login/{id}", test_login);
+    route.post("/logout", |auth: Auth<TestUser>| async move {
+        auth.logout().await?;
+        Ok::<_, laravel::Error>("ok")
+    });
+    route.post("/logout-device", |auth: Auth<TestUser>| async move {
+        auth.logout_current_device().await?;
+        Ok::<_, laravel::Error>("ok")
+    });
+    route.post("/rotate", |session: Session| async move {
+        session.regenerate()?;
+        Ok::<_, laravel::Error>(is_impersonating(&session).to_string())
+    });
     route.post("/test-login-remember/{id}", test_login_remember);
     route.get("/whoami", whoami);
     route.get("/previous", previous_page);
@@ -720,7 +733,7 @@ async fn controller_leave_refuses_invalid_tampered_and_password_changed_sessions
     oob_leave.assert_status(403);
     merge_cookies(&mut jar4, &oob_leave);
     let after_oob = apply_cookies(app4.get("/whoami"), &jar4).await;
-    assert_eq!(parse_kv(&after_oob.text())["uid"], "0");
+    assert_eq!(parse_kv(&after_oob.text())["uid"], "3");
 }
 
 #[tokio::test]
@@ -962,7 +975,7 @@ async fn same_target_relogin_and_recaller_only_session_cannot_leave() {
         })
         .create();
 
-    // 1. Out-of-band fresh login to the SAME target (#2) rotates session ID -> leave fails closed.
+    // 1. Out-of-band fresh login to the SAME target (#2) keeps the new login and ends impersonation.
     let mut jar = HashMap::new();
     merge_cookies(&mut jar, &app.post("/test-login/1").await);
     let take = apply_cookies(app.post("/impersonate/take/2"), &jar).await;
@@ -978,7 +991,7 @@ async fn same_target_relogin_and_recaller_only_session_cannot_leave() {
     merge_cookies(&mut jar, &leave_after_same);
     assert_eq!(
         parse_kv(&apply_cookies(app.get("/whoami"), &jar).await.text())["uid"],
-        "0"
+        "2"
     );
 
     // 2. Dropping _auth.web while sending a valid remember_web cookie for #2 must NOT let
@@ -1499,4 +1512,40 @@ async fn take_and_leave_emit_framework_logged_in_events_alongside_impersonation_
         std::mem::take(&mut *events_log.0.lock().unwrap()),
         vec!["logged_out:1".to_owned()]
     );
+}
+
+#[tokio::test]
+async fn application_auth_transitions() {
+    for (path, uid) in [
+        ("/test-login/1", "1"),
+        ("/test-login/2", "2"),
+        ("/logout", "0"),
+        ("/logout-device", "0"),
+        ("/rotate", "0"),
+    ] {
+        let app = build_app(
+            TestUsers::seeded(),
+            ImpersonateConfig::default(),
+            NamedRouteTable::new(),
+            RecordedEvents::default(),
+        );
+        let mut jar = HashMap::new();
+        let login = app.post("/test-login/1").await;
+        login.assert_ok();
+        merge_cookies(&mut jar, &login);
+        let take = apply_cookies(app.post("/impersonate/take/2"), &jar).await;
+        take.assert_status(302);
+        merge_cookies(&mut jar, &take);
+        let change = apply_cookies(app.post(path), &jar).await;
+        change.assert_ok();
+        if path == "/rotate" {
+            assert_eq!(change.text(), "false");
+        }
+        merge_cookies(&mut jar, &change);
+        let who = apply_cookies(app.get("/whoami"), &jar).await;
+        let values = parse_kv(&who.text());
+        assert_eq!(values["uid"], uid, "{path}");
+        assert_eq!(values["imp"], "false", "{path}");
+        assert_eq!(values["imp_user"], "false", "{path}");
+    }
 }

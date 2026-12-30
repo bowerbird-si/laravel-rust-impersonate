@@ -24,6 +24,7 @@ pub struct ImpersonateServiceProvider {
     grant_store: Arc<dyn GrantStore>,
     provider_binder: Option<fn(LaravelImpersonate) -> LaravelImpersonate>,
     provider_type_id: Option<TypeId>,
+    listeners: Option<fn(&mut Registrar)>,
 }
 
 impl fmt::Debug for ImpersonateServiceProvider {
@@ -44,6 +45,7 @@ impl Default for ImpersonateServiceProvider {
             grant_store: Arc::new(InMemoryGrantStore::new()),
             provider_binder: None,
             provider_type_id: None,
+            listeners: None,
         }
     }
 }
@@ -89,6 +91,7 @@ impl ImpersonateServiceProvider {
     pub fn with_provider<P: UserProvider + 'static>(mut self) -> Self {
         self.provider_binder = Some(LaravelImpersonate::with_provider::<P>);
         self.provider_type_id = Some(TypeId::of::<P>());
+        self.listeners = Some(crate::middleware::listen::<P::User>);
         self
     }
 }
@@ -102,6 +105,12 @@ impl ServiceProvider for ImpersonateServiceProvider {
         if let Some(bind) = self.provider_binder {
             service = bind(service);
         }
+        if let Some(listen) = self.listeners {
+            listen(services);
+        }
+        services.middleware().web(|web| {
+            web.append(crate::middleware::TrackAuth(service.clone()));
+        });
         services.instance(service);
     }
 }

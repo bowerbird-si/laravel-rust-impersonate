@@ -5,6 +5,17 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** Ordinary login and logout events now end impersonation immediately.
+
+### Migration from 0.4
+
+Before, applications called the cleanup hook after a normal login. After upgrading,
+let the package handle those events. Finish active impersonations before upgrading.
+
+Register `ImpersonateServiceProvider::new().with_provider::<Users>()` with the same provider as `auth.session::<Users>()`. The package listens for `LoggedIn`, `LoggedOut` and `CurrentDeviceLoggedOut` on web requests. A normal login ends impersonation even for the same user. The package ignores its own login during take and leave. Keep `on_real_login` and `on_real_logout` for custom authentication. Without a provider binding, the middleware checks session changes but cannot subscribe to typed events.
+
 ## [0.4.1] - 2026-12-29
 
 ### Changed

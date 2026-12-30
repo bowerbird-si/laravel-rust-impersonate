@@ -204,12 +204,14 @@ impl ImpersonateConfig {
 
         let binding_key = self.credential_binding_key();
         let grant_key = self.grant_id_key();
-        let all_keys: [(&'static str, &str); 7] = [
+        let identity_key = format!("{}:identity", self.session_key);
+        let all_keys: [(&'static str, &str); 8] = [
             ("session_key", self.session_key.as_str()),
             ("session_guard", self.session_guard.as_str()),
             ("session_guard_using", self.session_guard_using.as_str()),
             ("session_key", binding_key.as_str()),
             ("session_key", grant_key.as_str()),
+            ("session_key", identity_key.as_str()),
             ("remember_cookie_prefix", self.remember_cookie_prefix.as_str()),
             (
                 "leave_redirect_session_key",

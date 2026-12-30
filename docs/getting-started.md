@@ -14,7 +14,7 @@ Add `laravel-rust` and `laravel-rust-impersonate` to `Cargo.toml`:
 ```toml
 [dependencies]
 laravel-rust = "0.7"
-laravel-rust-impersonate = "0.4"
+laravel-rust-impersonate = "0.5"
 ```
 
 If you need impersonation logic without Laravel for Rust, depend directly on `laravel-rust-impersonate-core` from the same repository.

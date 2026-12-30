@@ -97,11 +97,11 @@ fn routes(route: &mut Router) {
 
 `ProtectFromImpersonation` redirects browser requests back after validating that `Referer` or `_previous.url` matches `app.url`'s origin (falling back to `"/"`), returns `403 Forbidden` for JSON requests (`request.expects_json()`), and also blocks sessions containing partial or corrupted impersonation keys.
 
-### 5. Explicit login/logout hooks and Rust service-provider wiring (`listener.clear_on_login_logout`, `service_provider.*`)
+### 5. Login and logout events and Rust service-provider wiring (`listener.clear_on_login_logout`, `service_provider.*`)
 
 Laravel for Rust emits `laravel::auth::events::LoggedIn` and `laravel::auth::events::LoggedOut` from `Auth::login`, `Auth::attempt`, and `logout`, uses typed container resolution (`ImpersonateServiceProvider` + `container::resolve::<LaravelImpersonate>()`) instead of a string `'impersonate'` facade alias or published PHP config file, and does not provide `quietLogin` / `quietLogout` hooks on its session guard. As a result, a successful `take` or `leave` also emits `LoggedIn` (not `LoggedOut`, a difference from PHP, which suppresses auth events via `quietLogin` and `quietLogout`).
 
-Because of that, this package keeps `on_real_login(&session).await` and `on_real_logout(&session).await` explicit for both login and logout rather than registering framework listeners. **Do not clear impersonation from a `LoggedIn` listener**, as it would also run for `take` and `leave` and disrupt the impersonation transition. Call `on_real_login(&session).await` and `on_real_logout(&session).await` in your standard auth handlers; single-use grants bound to the post-`take` session ID also prevent a separate login or logout from inheriting restoration authority even without the hooks.
+Register `ImpersonateServiceProvider::new().with_provider::<Users>()` with the same provider as `auth.session::<Users>()`. The package listens for `LoggedIn`, `LoggedOut` and `CurrentDeviceLoggedOut` on web requests. A normal login ends impersonation even for the same user. The package ignores its own login during take and leave. Keep `on_real_login` and `on_real_logout` for custom authentication. Without a provider binding, the middleware checks session changes but cannot subscribe to typed events.
 
 ### 6. Helper functions instead of Blade directives (`blade.directives`)
 
@@ -111,6 +111,6 @@ Laravel for Rust does not run PHP's Blade compiler. Pass the booleans returned b
 
 - **Server-side session driver required:** Laravel for Rust defaults to `SESSION_DRIVER=cookie`. Set `SESSION_DRIVER` to `file`, `database`, `redis`, or `memory` (in tests); `cookie` is rejected with `UnsupportedSessionDriver`.
 - **Register `ImpersonateServiceProvider`:** Built-in routes and `ProtectFromImpersonation` fail closed with `500` if `ImpersonateServiceProvider` is not registered, rather than silently falling back to default session keys or unshared grant stores.
-- **Standard login/logout hooks:** Call `on_real_login(&session).await` and `on_real_logout(&session).await` in your login and logout handlers to revoke grants on the container-registered service and clear impersonation metadata immediately.
+- **Standard login/logout hooks:** Register `ImpersonateServiceProvider::new().with_provider::<Users>()` with the same provider as `auth.session::<Users>()`. The package listens for `LoggedIn`, `LoggedOut` and `CurrentDeviceLoggedOut` on web requests. A normal login ends impersonation even for the same user. The package ignores its own login during take and leave. Keep `on_real_login` and `on_real_logout` for custom authentication. Without a provider binding, the middleware checks session changes but cannot subscribe to typed events.
 - **Single session guard in `laravel-rust` 0.7:** `laravel-rust` 0.7 registers one session guard (`_auth.web`). The adapter fails closed with `MissingUserProvider` if a route passes an unrecognized guard name. Applications that need multiple distinct session guards can use `laravel-rust-impersonate-core` directly.
 - **Strict redirect validation:** External URLs (`https://other.example`) and protocol-relative paths (`//other.example`) are rejected by `ImpersonateConfig::validate()` and `parse_redirect_target`. Use relative paths starting with `/` or register allowed route names in `NamedRouteTable`.

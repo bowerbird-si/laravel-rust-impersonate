@@ -239,6 +239,26 @@ impl LaravelImpersonate {
         self.config.grant_id_key()
     }
 
+    fn identity_key(&self) -> String {
+        format!("{}:identity", self.config.session_key)
+    }
+
+    fn stale_identity(&self, session: &Session) -> bool {
+        if !session.exists(&self.identity_key()) {
+            return session.exists(&self.grant_id_key());
+        }
+        let Some((id, user)) = session.get::<(String, Value)>(&self.identity_key()) else {
+            return true;
+        };
+        id != session.id() || session.get::<Value>("_auth.web.id") != Some(user)
+    }
+
+    pub(crate) fn discard_stale(&self, session: &Session) {
+        if self.stale_identity(session) {
+            self.fail_closed(session, None);
+        }
+    }
+
     /// Returns `true` when the session currently records an active impersonation
     /// (PHP `ImpersonateManager::isImpersonating()`).
     #[must_use]
@@ -250,6 +270,9 @@ impl LaravelImpersonate {
     /// (PHP `ImpersonateManager::getImpersonatorId()`).
     #[must_use]
     pub fn get_impersonator_id(&self, session: &Session) -> Option<String> {
+        if self.stale_identity(session) {
+            return None;
+        }
         let value = session.get::<Value>(&self.config.session_key)?;
         match value {
             Value::String(s) if !s.is_empty() => Some(s),
@@ -338,6 +361,7 @@ impl LaravelImpersonate {
         session.forget(&self.config.remember_cookie_prefix);
         session.forget(&self.credential_binding_key());
         session.forget(&self.grant_id_key());
+        session.forget(&self.identity_key());
         if let Some(gid) = grant_id {
             self.grant_store.revoke(&gid)?;
         }
@@ -428,6 +452,7 @@ impl LaravelImpersonate {
             || session.exists(&self.config.session_guard_using)
             || session.exists(&self.credential_binding_key())
             || session.exists(&self.grant_id_key())
+            || session.exists(&self.identity_key())
             || session.exists(&self.config.remember_cookie_prefix)
     }
 
@@ -577,7 +602,11 @@ impl LaravelImpersonate {
         let from_pw = effective_password_hash(&from).map(str::to_owned);
         let sid_before = session.id();
 
-        if auth.login(&to).remember(false).await.is_err() {
+        if crate::middleware::INTERNAL_LOGIN
+            .scope((), async { auth.login(&to).remember(false).await })
+            .await
+            .is_err()
+        {
             self.fail_closed_with_auth(auth, session, None).await;
             return Err(ImpersonateError::storage("login"));
         }
@@ -622,6 +651,8 @@ impl LaravelImpersonate {
         }
         session.put(&self.credential_binding_key(), &binding);
         session.put(&self.grant_id_key(), &grant_id);
+        session.put(&self.identity_key(), (session.id(), to.auth_id()));
+        crate::middleware::remember_grant(&grant_id);
         if let Some(enc) = encrypted_remember {
             session.put(&self.config.remember_cookie_prefix, enc);
         }
@@ -857,7 +888,11 @@ impl LaravelImpersonate {
 
         // 5. Switch back to the original impersonator and guarantee session rotation.
         let sid_before = current_sid;
-        if auth.login(&impersonator).remember(false).await.is_err() {
+        if crate::middleware::INTERNAL_LOGIN
+            .scope((), async { auth.login(&impersonator).remember(false).await })
+            .await
+            .is_err()
+        {
             self.fail_closed_with_auth(auth, session, Some(&grant_id)).await;
             return Err(ImpersonateError::storage("login"));
         }
