@@ -5,6 +5,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
 ### Changed
 
 - **Breaking:** Ordinary login and logout events now end impersonation immediately.
